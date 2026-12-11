@@ -10,16 +10,21 @@ MainActor.assumeIsolated {
 }
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let model = NotchModel()
+    private let model = NotchModel(prefs: Preferences())
     private var controller: NotchPanelController?
     private let battery = BatteryMonitor()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if DevTools.runIfRequested() { return }
         controller = NotchPanelController(model: model)
+        SettingsWindowController.shared.model = model
         battery.onChange = { [weak model] info, changedPlug in
             model?.updateBattery(info, plugChanged: changedPlug)
         }
         battery.start()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        model.camera.stop()
     }
 }

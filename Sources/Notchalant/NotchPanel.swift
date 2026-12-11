@@ -30,7 +30,7 @@ final class NotchPanelController {
     /// The window never resizes. It's sized for the biggest state once, and
     /// only the SwiftUI shape inside animates. Resizing an NSWindow every
     /// frame is the #1 cause of janky notch apps.
-    private static let canvas = CGSize(width: 680, height: 260)
+    private static let canvas = CGSize(width: 720, height: 300)
 
     private let model: NotchModel
     private let panel = NotchPanel()

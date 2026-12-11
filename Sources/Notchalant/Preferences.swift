@@ -1,0 +1,97 @@
+import Foundation
+import Observation
+
+/// Everything the user can change in Settings. Saved automatically to
+/// UserDefaults, and the notch reacts live because this class is @Observable.
+@Observable
+@MainActor
+final class Preferences {
+    enum Defaults {
+        // General
+        static let hapticsEnabled = true
+        static let openDelay = 0.0
+        static let closeDelay = 0.15
+        static let showCameraButton = true
+        static let mirrorFlip = true
+        // Notch
+        static let expandedWidth = 460.0
+        static let expandedHeight = 128.0
+        static let cornerRadius = 30.0
+        static let bounce = 0.26
+        static let animationResponse = 0.40
+        static let showShadow = true
+        // Notifications
+        static let chargingAlert = true
+        static let lowBatteryAlert = true
+        static let lowBatteryThreshold = 20
+        static let fullChargeAlert = true
+        static let peekDuration = 2.5
+    }
+
+    /// Height of the camera mirror page (below the hardware notch).
+    static let mirrorHeight = 190.0
+
+    @ObservationIgnored private let store: UserDefaults
+
+    // MARK: General
+    var hapticsEnabled: Bool { didSet { store.set(hapticsEnabled, forKey: "hapticsEnabled") } }
+    var openDelay: Double { didSet { store.set(openDelay, forKey: "openDelay") } }
+    var closeDelay: Double { didSet { store.set(closeDelay, forKey: "closeDelay") } }
+    var showCameraButton: Bool { didSet { store.set(showCameraButton, forKey: "showCameraButton") } }
+    var mirrorFlip: Bool { didSet { store.set(mirrorFlip, forKey: "mirrorFlip") } }
+
+    // MARK: Notch
+    var expandedWidth: Double { didSet { store.set(expandedWidth, forKey: "expandedWidth") } }
+    var expandedHeight: Double { didSet { store.set(expandedHeight, forKey: "expandedHeight") } }
+    var cornerRadius: Double { didSet { store.set(cornerRadius, forKey: "cornerRadius") } }
+    var bounce: Double { didSet { store.set(bounce, forKey: "bounce") } }
+    var animationResponse: Double { didSet { store.set(animationResponse, forKey: "animationResponse") } }
+    var showShadow: Bool { didSet { store.set(showShadow, forKey: "showShadow") } }
+
+    // MARK: Notifications
+    var chargingAlert: Bool { didSet { store.set(chargingAlert, forKey: "chargingAlert") } }
+    var lowBatteryAlert: Bool { didSet { store.set(lowBatteryAlert, forKey: "lowBatteryAlert") } }
+    var lowBatteryThreshold: Int { didSet { store.set(lowBatteryThreshold, forKey: "lowBatteryThreshold") } }
+    var fullChargeAlert: Bool { didSet { store.set(fullChargeAlert, forKey: "fullChargeAlert") } }
+    var peekDuration: Double { didSet { store.set(peekDuration, forKey: "peekDuration") } }
+
+    init(store: UserDefaults = .standard) {
+        self.store = store
+        func load<T>(_ key: String, _ fallback: T) -> T { store.object(forKey: key) as? T ?? fallback }
+        hapticsEnabled = load("hapticsEnabled", Defaults.hapticsEnabled)
+        openDelay = load("openDelay", Defaults.openDelay)
+        closeDelay = load("closeDelay", Defaults.closeDelay)
+        showCameraButton = load("showCameraButton", Defaults.showCameraButton)
+        mirrorFlip = load("mirrorFlip", Defaults.mirrorFlip)
+        expandedWidth = load("expandedWidth", Defaults.expandedWidth)
+        expandedHeight = load("expandedHeight", Defaults.expandedHeight)
+        cornerRadius = load("cornerRadius", Defaults.cornerRadius)
+        bounce = load("bounce", Defaults.bounce)
+        animationResponse = load("animationResponse", Defaults.animationResponse)
+        showShadow = load("showShadow", Defaults.showShadow)
+        chargingAlert = load("chargingAlert", Defaults.chargingAlert)
+        lowBatteryAlert = load("lowBatteryAlert", Defaults.lowBatteryAlert)
+        lowBatteryThreshold = load("lowBatteryThreshold", Defaults.lowBatteryThreshold)
+        fullChargeAlert = load("fullChargeAlert", Defaults.fullChargeAlert)
+        peekDuration = load("peekDuration", Defaults.peekDuration)
+    }
+
+    func resetToDefaults() {
+        hapticsEnabled = Defaults.hapticsEnabled
+        openDelay = Defaults.openDelay
+        closeDelay = Defaults.closeDelay
+        showCameraButton = Defaults.showCameraButton
+        mirrorFlip = Defaults.mirrorFlip
+        expandedWidth = Defaults.expandedWidth
+        expandedHeight = Defaults.expandedHeight
+        cornerRadius = Defaults.cornerRadius
+        bounce = Defaults.bounce
+        animationResponse = Defaults.animationResponse
+        showShadow = Defaults.showShadow
+        chargingAlert = Defaults.chargingAlert
+        lowBatteryAlert = Defaults.lowBatteryAlert
+        lowBatteryThreshold = Defaults.lowBatteryThreshold
+        fullChargeAlert = Defaults.fullChargeAlert
+        peekDuration = Defaults.peekDuration
+    }
+}

@@ -4,7 +4,7 @@
 
 **Notchalant** turns the notch on your MacBook into something useful, without slowing your Mac down.
 
-Hover over the notch and it springs open with fluid, bouncy motion. Plug in your charger and a battery indicator slides out from the sides. Numbers roll into place like an odometer, and text rises through a soft fade.
+Hover over the notch and it springs open with fluid, bouncy motion. Plug in your charger and a battery indicator slides out from the sides. Check yourself in the built-in camera mirror. Numbers roll into place like an odometer, and text rises through a soft fade.
 
 ## Why Notchalant?
 
@@ -20,7 +20,31 @@ Hover over the notch and it springs open with fluid, bouncy motion. Plug in your
 |---|---|
 | **Collapsed** | Blends into the hardware notch |
 | **Peek** | Slides out sideways when you plug in your charger |
-| **Expanded** (on hover) | Clock, date and battery, with a quit button |
+| **Expanded** (on hover) | Clock, date and battery, plus mirror, settings and quit buttons |
+| **Mirror** | A live camera preview, so you can check yourself before a call |
+
+### Notifications
+
+Small "peek" alerts slide out of the notch when:
+
+- the charger is connected
+- the battery is fully charged
+- the battery drops to your low-battery level (default 20%)
+
+### Settings
+
+Click the gear in the open notch to customise it:
+
+- **General:** haptic feedback, open/close delay, camera mirror options
+- **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
+- **Notifications:** turn each alert on or off, set the low-battery level and how long alerts stay on screen
+- **About:** version and credits
+
+All settings save automatically.
+
+### Privacy
+
+The camera only runs while the mirror is open, and stops the moment the notch closes. Video is shown on screen only: nothing is recorded, saved or sent anywhere.
 
 Macs without a notch (or external displays) get a drawn notch at the top centre of the screen.
 
@@ -31,12 +55,25 @@ Macs without a notch (or external displays) get a drawn notch at the top centre 
 
 ## Build and run
 
+### As a real Mac app (recommended)
+
 ```bash
 git clone https://github.com/fnzh-i/Notchalant.git
 cd Notchalant
+./scripts/bundle.sh
+open build/Notchalant.app
+```
+
+You can drag `build/Notchalant.app` into your Applications folder. The first time you open the mirror, macOS asks for camera permission.
+
+### Straight from the terminal (for development)
+
+```bash
 swift build -c release
 .build/release/Notchalant &
 ```
+
+When run this way, macOS asks for camera permission on behalf of your terminal app instead of Notchalant.
 
 To stop it, hover over the notch and click ⏻, or run:
 
@@ -77,6 +114,10 @@ Sources/
 │   ├── NotchModel.swift       States and all spring/motion tuning
 │   ├── NotchView.swift        What each state shows
 │   ├── BatteryMonitor.swift   Push-based battery updates
+│   ├── Camera.swift           Camera mirror (runs only while visible)
+│   ├── Preferences.swift      Saved user settings
+│   ├── SettingsView.swift     Settings window (General, Notch, Notifications, About)
+│   ├── AppInfo.swift          App name, version and credits
 │   └── MotionLab.swift        Developer-only demo and snapshot tools
 └── FluidMotion/           Reusable motion module
     ├── FluidMotionConfig.swift    Central timing, easing and mask settings
@@ -85,16 +126,18 @@ Sources/
     ├── FluidText.swift            Character / word / line / block reveals
     ├── FluidTextTransition.swift  Animated text replacement
     └── SoftEdgeMask.swift         Soft top/bottom fade mask
+Support/
+└── Info.plist             App identity and camera permission message
+scripts/
+└── bundle.sh              Builds Notchalant.app
 Tests/
-└── FluidMotionTests/      Number accuracy, carries and easing tests
+├── FluidMotionTests/      Number accuracy, carries and easing tests
+└── NotchalantTests/       Settings, notch sizing and battery alert tests
 ```
 
 ## Tuning the feel
 
-All the spring settings for the notch are in `Sources/Notchalant/NotchModel.swift` (`enum Motion`):
-
-- `response`: how fast it moves (smaller is faster)
-- `dampingFraction`: how much it bounces (lower means more bounce)
+Most of the feel can be changed in **Settings → Notch**. The default values live in `Sources/Notchalant/Preferences.swift` (`enum Defaults`), and the springs are built in `NotchModel.swift`.
 
 Text and number timing is in `FluidMotionConfig.notch` at the top of `NotchView.swift`.
 
@@ -117,6 +160,11 @@ Pass `nil` to `RollingCounter` while data is loading. It shows a placeholder ins
 - [ ] File shelf (drag files onto the notch)
 - [ ] Calendar events
 - [ ] Launch at login
+
+## Credits
+
+Created by **Evert Matthew Matias**.
+Contact: [fanshi.dev@gmail.com](mailto:fanshi.dev@gmail.com)
 
 ## License
 
