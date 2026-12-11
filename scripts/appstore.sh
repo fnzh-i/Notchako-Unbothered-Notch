@@ -49,6 +49,9 @@ if (( UPLOAD )); then
   : "${API_KEY:?Set API_KEY in $CONFIG (App Store Connect → Users and Access → Integrations)}"
   : "${API_ISSUER:?Set API_ISSUER in $CONFIG}"
   # Every upload needs a higher build number than the last one.
+  # Individual keys (Users and Access → Integrations → Individual Keys) sign in as you.
+  AUTH=(--api-key "$API_KEY" --api-issuer "$API_ISSUER")
+  [[ "${API_KEY_SUBJECT:-}" == "user" ]] && AUTH+=(--api-key-subject user)
   NEXT=$(( $(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Support/Info.plist) + 1 ))
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $NEXT" Support/Info.plist
   echo "Build number raised to $NEXT (commit Support/Info.plist afterwards)."
@@ -84,24 +87,37 @@ if [[ -n "${APP_IDENTITY:-}" ]]; then
   : "${TEAM_ID:?Set TEAM_ID (your 10-character Apple team ID)}"
   : "${PROFILE:?Set PROFILE (the Mac App Store provisioning profile you downloaded)}"
   : "${INSTALLER_IDENTITY:?Set INSTALLER_IDENTITY (your Mac installer certificate name)}"
-  cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+  # -X skips extended attributes: a downloaded profile carries a quarantine
+  # flag, and Apple rejects any file in the app that has one (ITMS-91109).
+  cp -X "$PROFILE" "$APP/Contents/embedded.provisionprofile"
   # The App Store also needs the app and team IDs inside the signature.
   SIGNED="$STAGE/signing.entitlements"
   cp "$ENTITLEMENTS" "$SIGNED"
   /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $TEAM_ID.$BUNDLE_ID" \
                           -c "Add :com.apple.developer.team-identifier string $TEAM_ID" "$SIGNED"
+  xattr -cr "$APP"
   codesign --force --options runtime --timestamp --entitlements "$SIGNED" --sign "$APP_IDENTITY" "$APP"
   rm "$SIGNED"
   codesign --verify --deep --strict --verbose=2 "$APP"
   productbuild --component "$APP" /Applications --sign "$INSTALLER_IDENTITY" "$STAGE/Notchako.pkg"
+  # Double-check the package before it goes anywhere near Apple.
+  CHECK="$STAGE/pkgcheck"
+  rm -rf "$CHECK"
+  pkgutil --expand-full "$STAGE/Notchako.pkg" "$CHECK"
+  if xattr -rl "$CHECK" | grep -q com.apple.quarantine; then
+    echo "error: a file in the package still has a quarantine flag:" >&2
+    xattr -rl "$CHECK" | grep com.apple.quarantine >&2
+    exit 1
+  fi
+  rm -rf "$CHECK"
   cp "$STAGE/Notchako.pkg" "$OUT/"
   ditto "$APP" "$OUT/Notchako.app"
   echo "Made $OUT/Notchako.pkg."
   if (( UPLOAD )); then
     echo "Checking the package with Apple…"
-    xcrun altool --validate-app "$STAGE/Notchako.pkg" --api-key "$API_KEY" --api-issuer "$API_ISSUER"
+    xcrun altool --validate-app "$STAGE/Notchako.pkg" "${AUTH[@]}"
     echo "Uploading to App Store Connect and waiting for processing (can take 10–30 min)…"
-    xcrun altool --upload-package "$STAGE/Notchako.pkg" --api-key "$API_KEY" --api-issuer "$API_ISSUER" --wait
+    xcrun altool --upload-package "$STAGE/Notchako.pkg" "${AUTH[@]}" --wait
     echo "Done. Notchako $VERSION ($BUILD) is in App Store Connect and TestFlight."
   else
     echo "Upload it with Transporter, or next time run: scripts/appstore.sh --upload"
