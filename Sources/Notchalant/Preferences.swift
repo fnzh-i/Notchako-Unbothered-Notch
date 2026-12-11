@@ -42,6 +42,11 @@ final class Preferences {
     enum Defaults {
         // General
         static let hapticsEnabled = true
+        static let soundsEnabled = true
+        static let hoverSounds = true
+        static let clickSounds = true
+        static let soundVolume = 0.35
+        static let soundPitch = 1.0
         static let openDelay = 0.0
         static let closeDelay = 0.15
         static let showCameraButton = true
@@ -76,6 +81,23 @@ final class Preferences {
 
     // MARK: General
     var hapticsEnabled: Bool { didSet { store.set(hapticsEnabled, forKey: "hapticsEnabled") } }
+    /// Soft pops when hovering and clicking.
+    var soundsEnabled: Bool { didSet { store.set(soundsEnabled, forKey: "soundsEnabled"); applySounds() } }
+    var hoverSounds: Bool { didSet { store.set(hoverSounds, forKey: "hoverSounds"); applySounds() } }
+    var clickSounds: Bool { didSet { store.set(clickSounds, forKey: "clickSounds"); applySounds() } }
+    /// 0…1
+    var soundVolume: Double { didSet { store.set(soundVolume, forKey: "soundVolume"); applySounds() } }
+    /// 0.5 = big, deep bubble · 1 = original · 2 = tiny, high bubble
+    var soundPitch: Double { didSet { store.set(soundPitch, forKey: "soundPitch"); applySounds() } }
+
+    /// Hands the sound settings to the player.
+    func applySounds() {
+        Sounds.enabled = soundsEnabled
+        Sounds.hoverEnabled = hoverSounds
+        Sounds.pressEnabled = clickSounds
+        Sounds.volume = Float(soundVolume)
+        Sounds.pitch = Float(soundPitch)
+    }
     var openDelay: Double { didSet { store.set(openDelay, forKey: "openDelay") } }
     var closeDelay: Double { didSet { store.set(closeDelay, forKey: "closeDelay") } }
     var showCameraButton: Bool { didSet { store.set(showCameraButton, forKey: "showCameraButton") } }
@@ -109,6 +131,11 @@ final class Preferences {
         self.store = store
         func load<T>(_ key: String, _ fallback: T) -> T { store.object(forKey: key) as? T ?? fallback }
         hapticsEnabled = load("hapticsEnabled", Defaults.hapticsEnabled)
+        soundsEnabled = load("soundsEnabled", Defaults.soundsEnabled)
+        hoverSounds = load("hoverSounds", Defaults.hoverSounds)
+        clickSounds = load("clickSounds", Defaults.clickSounds)
+        soundVolume = load("soundVolume", Defaults.soundVolume)
+        soundPitch = load("soundPitch", Defaults.soundPitch)
         openDelay = load("openDelay", Defaults.openDelay)
         closeDelay = load("closeDelay", Defaults.closeDelay)
         showCameraButton = load("showCameraButton", Defaults.showCameraButton)
@@ -135,6 +162,11 @@ final class Preferences {
 
     func resetToDefaults() {
         hapticsEnabled = Defaults.hapticsEnabled
+        soundsEnabled = Defaults.soundsEnabled
+        hoverSounds = Defaults.hoverSounds
+        clickSounds = Defaults.clickSounds
+        soundVolume = Defaults.soundVolume
+        soundPitch = Defaults.soundPitch
         openDelay = Defaults.openDelay
         closeDelay = Defaults.closeDelay
         showCameraButton = Defaults.showCameraButton

@@ -175,6 +175,7 @@ private struct ControlButton: View {
 
     var body: some View {
         Button {
+            Sounds.play(.press)
             bounce += 1
             action()
         } label: {
@@ -190,7 +191,7 @@ private struct ControlButton: View {
         .foregroundStyle(tint)
         .opacity(enabled ? 1 : 0.3)
         .disabled(!enabled)
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .help(help)
     }

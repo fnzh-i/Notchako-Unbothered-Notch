@@ -10,13 +10,14 @@ enum NotchState: Equatable {
 enum ExpandedPage: Equatable { case home, mirror, settings, shelf }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general = "General", notch = "Notch", music = "Music", alerts = "Alerts", about = "About"
+    case general = "General", notch = "Notch", music = "Music", sounds = "Sounds", alerts = "Alerts", about = "About"
     var id: Self { self }
 
     /// Height of each tab's content, so the liquid resizes to fit.
     var bodyHeight: CGFloat {
         switch self {
         case .general: 386
+        case .sounds: 276
         case .notch, .alerts: 292
         case .music: 272
         case .about: 292
@@ -130,7 +131,7 @@ final class NotchModel {
     var bottomRadius: CGFloat { state == .expanded ? prefs.cornerRadius : 12 }
 
     /// Gap between the notch edge and boxes that sit in its bottom corners.
-    static let edgeInset: CGFloat = 14
+    nonisolated static let edgeInset: CGFloat = 14
 
     /// Corner radius for a box sitting `inset` points inside the notch's
     /// bottom corner, so both curves run parallel (Apple's concentric corners).
@@ -164,6 +165,7 @@ final class NotchModel {
 
     func hoverBegan() {
         isHovering = true
+        Sounds.warmUp()
         collapseWork?.cancel(); collapseWork = nil
         guard state != .expanded, openWork == nil else { return }
         let work = DispatchWorkItem { [weak self] in
@@ -189,6 +191,7 @@ final class NotchModel {
     }
 
     private func expand() {
+        Sounds.play(.hover)
         if prefs.hapticsEnabled {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }

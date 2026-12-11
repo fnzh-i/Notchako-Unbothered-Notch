@@ -24,6 +24,7 @@ struct NotchSettingsView: View {
                 case .general: GeneralPane(prefs: model.prefs).transition(.settingsPane)
                 case .notch: NotchPane(prefs: model.prefs).transition(.settingsPane)
                 case .music: MusicPane(model: model).transition(.settingsPane)
+                case .sounds: SoundsPane(prefs: model.prefs).transition(.settingsPane)
                 case .alerts: AlertsPane(model: model).transition(.settingsPane)
                 case .about: AboutPane().transition(.settingsPane)
                 }
@@ -162,6 +163,55 @@ private struct MusicPane: View {
     }
 }
 
+private struct SoundsPane: View {
+    @Bindable var prefs: Preferences
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Card {
+                Row("Sounds") { LiquidToggle(isOn: $prefs.soundsEnabled) }
+                Row("Volume", detail: percent(prefs.soundVolume)) {
+                    LiquidSlider(value: $prefs.soundVolume, range: 0.05...1)
+                }
+                .dimmed(!prefs.soundsEnabled)
+                Row("Bubble size", detail: pitchLabel) {
+                    // Right = bigger, deeper pop. Left = smaller, higher pop.
+                    LiquidSlider(value: Binding(get: { 2 - prefs.soundPitch }, set: { prefs.soundPitch = 2 - $0 }),
+                                 range: 0...1.5)
+                }
+                .dimmed(!prefs.soundsEnabled)
+                Row("Pop on hover") { LiquidToggle(isOn: $prefs.hoverSounds) }
+                    .dimmed(!prefs.soundsEnabled)
+                Row("Pop on click") { LiquidToggle(isOn: $prefs.clickSounds) }
+                    .dimmed(!prefs.soundsEnabled)
+            }
+            HStack(spacing: 6) {
+                Text("Try it").font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.5))
+                Spacer()
+                PillButton("Hover", symbol: "cursorarrow.rays", clickSound: false) { Sounds.play(.hover) }
+                PillButton("Click", symbol: "cursorarrow.click", clickSound: false) { Sounds.play(.press) }
+                PillButton("Reset", symbol: "arrow.counterclockwise") {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) {
+                        prefs.soundVolume = Preferences.Defaults.soundVolume
+                        prefs.soundPitch = Preferences.Defaults.soundPitch
+                    }
+                }
+            }
+            .dimmed(!prefs.soundsEnabled)
+        }
+        // Hear the change while you drag.
+        .onChange(of: prefs.soundVolume) { Sounds.play(.press) }
+        .onChange(of: prefs.soundPitch) { Sounds.play(.press) }
+    }
+
+    private var pitchLabel: String {
+        let p = prefs.soundPitch
+        if abs(p - 1) < 0.05 { return "Original" }
+        return p < 1 ? "Bigger" : "Smaller"
+    }
+}
+
 private struct AlertsPane: View {
     let model: NotchModel
 
@@ -253,7 +303,7 @@ private struct LinkText: View {
             .underline(hovering)
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
     }
 }
 
@@ -324,6 +374,7 @@ private struct Segmented<Value: Hashable, Label: View>: View {
                     }
                     .contentShape(Capsule())
                     .onTapGesture {
+                        Sounds.play(.press)
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { selection = option }
                     }
             }
@@ -347,7 +398,7 @@ private struct TabPill: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
+        Button(action: { Sounds.play(.press); action() }) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold, design: .rounded))
                 .padding(.horizontal, 12)
@@ -389,6 +440,7 @@ private struct LiquidToggle: View {
             .contentShape(Capsule())
             .onTapGesture {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.68)) { isOn.toggle() }
+                Sounds.play(.press)      // after toggling, so switching sounds off stays silent
             }
             .accessibilityElement()
             .accessibilityAddTraits(.isButton)
@@ -452,7 +504,7 @@ private struct LiquidStepper: View {
     }
 
     private func round(_ symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button(action: { Sounds.play(.press); action() }) {
             Image(systemName: symbol)
                 .font(.system(size: 10, weight: .bold))
                 .frame(width: 22, height: 22)
@@ -466,18 +518,22 @@ private struct PillButton: View {
     let title: String
     let symbol: String
     var tint: Color = .white
+    /// False when the action plays its own sound.
+    var clickSound = true
     let action: () -> Void
     @State private var hovering = false
 
-    init(_ title: String, symbol: String, tint: Color = .white, action: @escaping () -> Void) {
+    init(_ title: String, symbol: String, tint: Color = .white, clickSound: Bool = true,
+         action: @escaping () -> Void) {
         self.title = title
         self.symbol = symbol
         self.tint = tint
+        self.clickSound = clickSound
         self.action = action
     }
 
     var body: some View {
-        Button(action: action) {
+        Button(action: { if clickSound { Sounds.play(.press) }; action() }) {
             Label(title, systemImage: symbol)
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
                 .padding(.horizontal, 10)
@@ -487,7 +543,7 @@ private struct PillButton: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .animation(.easeOut(duration: 0.12), value: hovering)
     }
 }

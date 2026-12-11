@@ -112,7 +112,7 @@ final class ShelfStore {
     /// on the main thread, with everything that worked. Returns false if
     /// nothing usable was dropped.
     @discardableResult
-    static func resolveFiles(_ providers: [NSItemProvider], savingInto folder: URL,
+    nonisolated static func resolveFiles(_ providers: [NSItemProvider], savingInto folder: URL,
                              done: @escaping @MainActor ([URL]) -> Void) -> Bool {
         let group = DispatchGroup()
         let lock = NSLock()

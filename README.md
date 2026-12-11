@@ -51,6 +51,10 @@ Works with any app that shows up in macOS "Now Playing": Spotify, Apple Music, Y
 - Bars that bounce to the beat. Notchalant listens to your Mac's sound output and splits it into bass, low-mids, mids and highs. The first time, macOS asks for permission to record system audio. If you say no, the bars use a gentle built-in animation instead.
 - The player takes its colour from the album art
 
+### Sounds
+
+Soft bubble pops when you hover the notch and its buttons, and when you click. In **Settings → Sounds** you can turn them off, change the volume, make the bubble bigger and deeper or smaller and higher, and choose pops for hover, clicks or both.
+
 ### Notifications
 
 Small "peek" alerts slide out of the notch when:
@@ -66,6 +70,7 @@ Click the gear in the open notch and the settings pour out of the notch itself, 
 - **General:** open at login, haptic feedback, Quit Notchalant, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
 - **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
 - **Music:** show now playing, show the wings while closed, bars (Live audio or Animated), colour from album art, app icon
+- **Sounds:** on/off, volume, bubble size, pop on hover, pop on click, with Try it buttons
 - **Alerts:** turn each alert on or off, set the low-battery level and how long alerts stay on screen, and try each one
 - **About:** version and credits
 
@@ -154,6 +159,7 @@ Sources/
 │   ├── ShelfView.swift        Shelf page, tray button and drag in/out
 │   ├── LoginItem.swift        "Open at login" (macOS Login Items)
 │   ├── AirDrop.swift          Sends files with AirDrop
+│   ├── Sounds.swift           Hover and click pops
 │   ├── Preferences.swift      Saved user settings
 │   ├── SettingsView.swift     In-notch settings and custom liquid controls
 │   ├── AppInfo.swift          App name, version and credits
@@ -167,6 +173,7 @@ Sources/
     └── SoftEdgeMask.swift         Soft top/bottom fade mask
 Support/
 ├── Info.plist             App identity and camera/audio permission messages
+├── Sounds/                Hover and click pop sounds (built into the app)
 ├── Logo.png               Original logo artwork
 ├── AppIcon.icns           App icon (generated)
 ├── AppIcon-512.png        README logo (generated)

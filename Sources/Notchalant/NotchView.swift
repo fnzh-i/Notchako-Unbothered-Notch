@@ -321,7 +321,7 @@ private struct MirrorBlob: View {
                 SpringKeyframe(1, duration: 0.5, spring: .bouncy)
             }
         }
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .onTapGesture {
             // Open it by tapping; turn it off with the off button in the top strip.
             if !open { toggle() } else if camera.status == .denied { CameraController.openPrivacySettings() }
@@ -332,6 +332,7 @@ private struct MirrorBlob: View {
     }
 
     private func toggle() {
+        Sounds.play(.press)
         let open = model.tinyMirrorLive
         if !open && model.page != .home { model.show(.home) }
         if !reduceMotion { pulse += 1 }
@@ -460,7 +461,7 @@ struct NotchButton<Icon: View>: View {
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
+        Button(action: { Sounds.play(.press); action() }) {
             icon
                 .font(.system(size: plain ? 14 : 12, weight: plain ? .semibold : .bold))
                 .frame(width: 28, height: 28)
@@ -469,7 +470,7 @@ struct NotchButton<Icon: View>: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white.opacity(0.9))
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .help(help)
     }

@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let logo = AppInfo.logo { NSApp.applicationIconImage = logo }
+        model.prefs.applySounds()
         if DevTools.runIfRequested() { return }
         controller = NotchPanelController(model: model)
         battery.onChange = { [weak model] info, changedPlug in

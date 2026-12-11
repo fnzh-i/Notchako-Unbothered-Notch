@@ -158,6 +158,7 @@ private struct ShelfTile: View {
         .overlay(alignment: .topTrailing) {
             if hovering {
                 Button {
+                    Sounds.play(.press)
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { shelf.remove(item) }
                 } label: {
                     Image(systemName: "xmark")
@@ -174,11 +175,12 @@ private struct ShelfTile: View {
         }
         .contentShape(Rectangle())
         .scaleEffect(pressed ? 0.92 : (hovering ? 1.04 : 1))
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .animation(.spring(response: 0.25, dampingFraction: 0.65), value: hovering)
         .animation(.spring(response: 0.2, dampingFraction: 0.6), value: pressed)
         // Click: open it in its app (Preview for images, etc.).
         .onTapGesture {
+            Sounds.play(.press)
             pressed = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { pressed = false }
             shelf.open(item)
@@ -259,10 +261,11 @@ private struct AirDropZone: View {
         .scaleEffect(targeted ? 1.05 : (hovering ? 1.02 : 1))
         .animation(.spring(response: 0.3, dampingFraction: 0.6), value: targeted)
         .animation(.easeOut(duration: 0.15), value: hovering)
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .onTapGesture {
             let urls = model.shelf.items.map(\.url)
             guard !urls.isEmpty else { NSSound.beep(); return }
+            Sounds.play(.press)
             sent += 1
             AirDrop.send(urls)
         }
@@ -338,7 +341,7 @@ private struct ClearButton: View {
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
+        Button(action: { Sounds.play(.press); action() }) {
             Image(systemName: hovering ? "trash.fill" : "trash")
                 .font(.system(size: 11, weight: .semibold))
                 .contentTransition(.symbolEffect(.replace))
@@ -348,7 +351,7 @@ private struct ClearButton: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white.opacity(0.8))
-        .onHover { hovering = $0 }
+        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .help("Clear shelf")
     }
