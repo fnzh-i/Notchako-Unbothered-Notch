@@ -129,6 +129,8 @@ enum DevTools {
         Thread.sleep(forTimeInterval: 0.5)
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))   // let thumbnails arrive
         save(NotchView(model: shelfModel).frame(width: 760, height: 220).background(Color(white: 0.3)), "shelf_items", to: dir)
+        for i in 1...6 { shelfModel.shelf.addData(Data("Draft \(i)".utf8), name: "Draft \(i).txt") }
+        save(NotchView(model: shelfModel).frame(width: 760, height: 220).background(Color(white: 0.3)), "shelf_full", to: dir)
         shelfModel.shelf.clear()
 
         // Music: player on the home page, and the "wings" while closed.

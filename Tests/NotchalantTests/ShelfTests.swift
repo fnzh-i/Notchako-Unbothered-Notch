@@ -92,3 +92,26 @@ import Testing
         #expect(try String(contentsOf: saved, encoding: .utf8) == "Hello there")
     }
 }
+
+@Suite struct ShelfScrollTests {
+    @Test func barOnlyShowsWhenThereIsMore() {
+        #expect(!ShelfScroll(offset: 0, content: 300, visible: 400).overflows)
+        #expect(ShelfScroll(offset: 0, content: 800, visible: 400).overflows)
+    }
+
+    @Test func thumbFollowsTheScroll() {
+        var s = ShelfScroll(offset: 0, content: 800, visible: 400)
+        #expect(s.thumbLength == 0.5 && s.thumbStart == 0)
+        s.offset = 400                                  // scrolled to the end
+        #expect(s.thumbStart == 0.5)
+        s.offset = 200
+        #expect(s.thumbStart == 0.25)
+    }
+
+    @Test func clickingTheBarScrollsThere() {
+        let s = ShelfScroll(offset: 0, content: 800, visible: 400)
+        #expect(s.offset(at: 0) == 0)
+        #expect(s.offset(at: 1) == 400)
+        #expect(s.offset(at: 0.5) == 200)
+    }
+}

@@ -36,6 +36,8 @@ struct ShelfButton: View {
 /// to use it anywhere, right-click for more.
 struct ShelfView: View {
     let model: NotchModel
+    @State private var scroll = ShelfScroll()
+    @State private var position = ScrollPosition()
 
     var body: some View {
         let shelf = model.shelf
@@ -46,12 +48,22 @@ struct ShelfView: View {
                 if shelf.items.isEmpty {
                     EmptyShelf(targeted: targeted, radius: model.concentricRadius()).transition(.opacity)
                 } else {
-                    Group {
+                    VStack(spacing: 3) {
                         if model.isSnapshot {
-                            tiles.frame(maxWidth: .infinity, alignment: .leading)
+                            tiles.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading).clipped()
                         } else {
                             ScrollView(.horizontal, showsIndicators: false) { tiles }
+                                .scrollPosition($position)
+                                .onScrollGeometryChange(for: ShelfScroll.self) { g in
+                                    ShelfScroll(offset: g.contentOffset.x, content: g.contentSize.width,
+                                                visible: g.containerSize.width)
+                                } action: { _, new in scroll = new }
                         }
+                        // Shows where you are and that there's more to see.
+                        ShelfScrollBar(scroll: model.isSnapshot ? .preview(items: shelf.items.count) : scroll) { x in
+                            position.scrollTo(x: x)
+                        }
+                        .padding(.horizontal, 12)
                     }
                     .overlay(alignment: .topTrailing) {
                         ClearButton { withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { shelf.clear() } }
@@ -94,6 +106,73 @@ struct ShelfView: View {
         .padding(.horizontal, 4)
         .padding(.vertical, 3)       // room for the hover grow
         .animation(.spring(response: 0.4, dampingFraction: 0.68), value: model.shelf.items)
+    }
+}
+
+/// How far the shelf is scrolled, and how much there is to scroll.
+struct ShelfScroll: Equatable {
+    var offset: CGFloat = 0
+    var content: CGFloat = 0
+    var visible: CGFloat = 0
+
+    /// More items than fit: worth showing the bar.
+    var overflows: Bool { content > visible + 1 && visible > 0 }
+    /// Thumb size and position, as fractions of the track (0...1).
+    var thumbLength: CGFloat { overflows ? max(visible / content, 0.12) : 1 }
+    var thumbStart: CGFloat {
+        guard overflows else { return 0 }
+        let progress = min(max(offset / (content - visible), 0), 1)
+        return progress * (1 - thumbLength)
+    }
+
+    /// Scroll offset that puts the thumb's middle under `fraction` of the track.
+    func offset(at fraction: CGFloat) -> CGFloat {
+        guard overflows else { return 0 }
+        let start = min(max(fraction - thumbLength / 2, 0), 1 - thumbLength)
+        return start / (1 - thumbLength) * (content - visible)
+    }
+
+    /// Dev snapshots: what the bar looks like with this many items.
+    static func preview(items: Int) -> ShelfScroll {
+        ShelfScroll(offset: 0, content: CGFloat(items) * 80, visible: 400)
+    }
+}
+
+/// A slim capsule bar under the shelf. Drag or click it to scroll.
+private struct ShelfScrollBar: View {
+    let scroll: ShelfScroll
+    let scrollTo: (CGFloat) -> Void
+    @State private var hovering = false
+    @State private var dragging = false
+
+    var body: some View {
+        let active = hovering || dragging
+        GeometryReader { geo in
+            let w = geo.size.width
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(active ? 0.14 : 0.08))
+                Capsule()
+                    .fill(.white.opacity(active ? 0.75 : 0.45))
+                    .frame(width: w * scroll.thumbLength)
+                    .offset(x: w * scroll.thumbStart)
+            }
+            .frame(height: active ? 6 : 4)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { v in
+                    if !dragging { dragging = true; Sounds.play(.press) }
+                    scrollTo(scroll.offset(at: v.location.x / max(w, 1)))
+                }
+                .onEnded { _ in dragging = false })
+        }
+        .frame(height: 6)
+        .opacity(scroll.overflows ? 1 : 0)
+        .allowsHitTesting(scroll.overflows)
+        .onHover { hovering = $0 }
+        .animation(.spring(response: 0.25, dampingFraction: 0.8), value: active)
+        .animation(.easeOut(duration: 0.2), value: scroll.overflows)
+        .help("Scroll the shelf")
     }
 }
 
