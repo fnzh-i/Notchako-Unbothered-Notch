@@ -84,6 +84,10 @@ enum DevTools {
         home.state = .expanded
         home.battery = BatteryInfo(percent: 71, isCharging: true, isPluggedIn: true)
         save(NotchView(model: home).frame(width: 760, height: 200).background(Color(white: 0.3)), "home_top_strip", to: dir)
+        for shape in MirrorShape.allCases {
+            home.prefs.mirrorShape = shape
+            save(NotchView(model: home).frame(width: 760, height: 200).background(Color(white: 0.3)), "home_mirror_\(shape.rawValue)", to: dir)
+        }
 
         // Every settings tab, exactly as it renders inside the notch.
         let model = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot")!))

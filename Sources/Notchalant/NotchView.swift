@@ -136,7 +136,7 @@ private struct HomeView: View {
                 Color.clear.frame(width: model.notchSize.width)   // the hardware notch
 
                 HStack(spacing: 4) {
-                    if model.prefs.showCameraButton {
+                    if model.prefs.showCameraButton && model.prefs.mirrorStyle == .full {
                         NotchButton(symbol: "web.camera", help: "Mirror", plain: true) { model.show(.mirror) }
                     }
                     NotchButton(symbol: "gearshape", help: "Settings", plain: true) { model.openSettings() }
@@ -166,11 +166,81 @@ private struct HomeView: View {
                     }
                 }
                 Spacer()
+                if model.prefs.showCameraButton && model.prefs.mirrorStyle == .tiny {
+                    TinyMirror(model: model, size: min(model.prefs.expandedHeight - 18, 124))
+                }
             }
-            .padding(.horizontal, 26)
+            .padding(.leading, 26)
+            .padding(.trailing, 14)
+            .padding(.bottom, 4)
             .frame(maxHeight: .infinity)
         }
         .foregroundStyle(.white)
+    }
+}
+
+// MARK: - Tiny mirror tile
+
+/// A small live mirror on the home page. Shows "Mirror" until you click it;
+/// the camera only runs while the live preview is showing.
+private struct TinyMirror: View {
+    let model: NotchModel
+    let size: CGFloat
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: model.prefs.mirrorShape.cornerRadius(size),
+                                     style: model.prefs.mirrorShape.style)
+        let camera = model.camera
+        ZStack {
+            if model.tinyMirrorLive {
+                Group {
+                    switch camera.status {
+                    case .denied:
+                        label("video.slash", "Allow camera")
+                    case .unavailable:
+                        label("video.slash", "No camera")
+                    default:
+                        CameraPreview(session: camera.session, isRunning: camera.status == .running)
+                            .scaleEffect(x: model.prefs.mirrorFlip ? -1 : 1, y: 1)
+                            .overlay {
+                                if camera.status != .running { ProgressView().controlSize(.small) }
+                            }
+                    }
+                }
+                .transition(.opacity.combined(with: .scale(scale: 1.08)))
+                .onAppear { camera.start() }
+                .onDisappear { camera.stop() }
+            } else {
+                label("web.camera", "Mirror")
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
+        }
+        .frame(width: size, height: size)
+        .background(Color.white.opacity(hovering ? 0.12 : 0.08))
+        .clipShape(shape)
+        .overlay(shape.stroke(.white.opacity(0.1), lineWidth: 1))
+        .contentShape(shape)
+        .scaleEffect(hovering ? 1.03 : 1)
+        .onHover { hovering = $0 }
+        .onTapGesture {
+            if camera.status == .denied && model.tinyMirrorLive {
+                CameraController.openPrivacySettings()
+                return
+            }
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) { model.tinyMirrorLive.toggle() }
+        }
+        .animation(.spring(response: 0.45, dampingFraction: 0.75), value: model.prefs.mirrorShape)
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .help(model.tinyMirrorLive ? "Turn off mirror" : "Turn on mirror")
+    }
+
+    private func label(_ symbol: String, _ text: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: symbol).font(.system(size: size * 0.26, weight: .medium))
+            Text(text).font(.system(size: 12, weight: .medium, design: .rounded))
+        }
+        .foregroundStyle(.white.opacity(0.6))
     }
 }
 

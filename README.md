@@ -25,7 +25,7 @@ Hover over the notch and it flows open: mid-motion it takes the shape of the sha
 | **Collapsed** | Blends into the hardware notch |
 | **Peek** | Slides out sideways when you plug in your charger |
 | **Expanded** (on hover) | Clock, date and battery, plus mirror, settings and quit buttons |
-| **Mirror** | A live camera preview, so you can check yourself before a call |
+| **Mirror** | A live camera preview, so you can check yourself before a call. By default it's a tiny round tile on the home page (click it to turn the camera on); you can switch to a full-size mirror instead |
 
 ### Notifications
 
@@ -39,7 +39,7 @@ Small "peek" alerts slide out of the notch when:
 
 Click the gear in the open notch and the settings pour out of the notch itself, in the same style. Click ✕ or anywhere outside to pour them back in.
 
-- **General:** haptic feedback, open/close delay, camera mirror options
+- **General:** haptic feedback, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
 - **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
 - **Alerts:** turn each alert on or off, set the low-battery level and how long alerts stay on screen, and try each one
 - **About:** version and credits
@@ -48,7 +48,7 @@ All settings save automatically.
 
 ### Privacy
 
-The camera only runs while the mirror is open, and stops the moment the notch closes. Video is shown on screen only: nothing is recorded, saved or sent anywhere.
+The camera only runs while a mirror is showing the live preview, and stops the moment you turn it off or the notch closes. Video is shown on screen only: nothing is recorded, saved or sent anywhere.
 
 Macs without a notch (or external displays) get a drawn notch at the top centre of the screen.
 

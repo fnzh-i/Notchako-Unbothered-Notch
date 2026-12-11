@@ -16,7 +16,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     /// Height of each tab's content, so the liquid resizes to fit.
     var bodyHeight: CGFloat {
         switch self {
-        case .general, .notch, .alerts: 292
+        case .general: 352
+        case .notch, .alerts: 292
         case .about: 292
         }
     }
@@ -42,6 +43,8 @@ final class NotchModel {
     var page: ExpandedPage = .home
     var settingsTab: SettingsTab = .general
     var isHovering = false
+    /// Whether the tiny mirror tile is showing the live camera.
+    var tinyMirrorLive = false
 
     // Liquid motion: every resize bumps `liquidPulse`, which plays the
     // squash-and-stretch keyframes in NotchView.
@@ -160,6 +163,7 @@ final class NotchModel {
         morph(closeAnimation) {
             state = isPeeking ? .peek : .collapsed
             page = .home
+            tinyMirrorLive = false      // camera is never left on after closing
         }
     }
 

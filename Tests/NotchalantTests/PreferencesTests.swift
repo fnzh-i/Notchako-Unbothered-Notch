@@ -82,6 +82,26 @@ import Testing
         #expect(model.size.height == before - (SettingsTab.general.bodyHeight - SettingsTab.about.bodyHeight))
     }
 
+    @Test func tinyCircleMirrorIsTheDefault() {
+        let store = freshStore()
+        let p = Preferences(store: store)
+        #expect(p.mirrorStyle == .tiny && p.mirrorShape == .circle)
+        p.mirrorStyle = .full
+        p.mirrorShape = .squircle
+        let reloaded = Preferences(store: store)
+        #expect(reloaded.mirrorStyle == .full && reloaded.mirrorShape == .squircle)
+    }
+
+    @Test func tinyMirrorTurnsOffWhenNotchCloses() {
+        let model = NotchModel(prefs: Preferences(store: freshStore()))
+        model.hoverBegan()
+        model.tinyMirrorLive = true
+        model.openSettings()
+        model.hoverEnded()               // mouse leaves (settings stay open)
+        model.closeSettings()            // not hovering → notch collapses
+        #expect(model.tinyMirrorLive == false)
+    }
+
     @Test func logoIsBuiltIntoTheApp() {
         #expect(AppInfo.logo != nil)
     }

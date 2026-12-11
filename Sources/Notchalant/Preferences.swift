@@ -1,5 +1,31 @@
 import Foundation
 import Observation
+import SwiftUI
+
+/// Tiny tile on the home page, or the full-size mirror page.
+enum MirrorStyle: String, CaseIterable, Identifiable {
+    case tiny, full
+    var id: Self { self }
+    var title: String { self == .tiny ? "Tiny" : "Full" }
+}
+
+/// Shapes for the tiny mirror tile.
+enum MirrorShape: String, CaseIterable, Identifiable {
+    case circle, squircle, rounded, square
+    var id: Self { self }
+    var title: String { rawValue.capitalized }
+
+    func cornerRadius(_ size: CGFloat) -> CGFloat {
+        switch self {
+        case .circle: size / 2
+        case .squircle: size * 0.32
+        case .rounded: size * 0.18
+        case .square: size * 0.05
+        }
+    }
+    /// Squircle uses Apple's smooth "continuous" corners.
+    var style: RoundedCornerStyle { self == .squircle ? .continuous : .circular }
+}
 
 /// Everything the user can change in Settings. Saved automatically to
 /// UserDefaults, and the notch reacts live because this class is @Observable.
@@ -13,6 +39,8 @@ final class Preferences {
         static let closeDelay = 0.15
         static let showCameraButton = true
         static let mirrorFlip = true
+        static let mirrorStyle = MirrorStyle.tiny
+        static let mirrorShape = MirrorShape.circle
         // Notch
         static let expandedWidth = 520.0
         static let expandedHeight = 128.0
@@ -39,6 +67,8 @@ final class Preferences {
     var closeDelay: Double { didSet { store.set(closeDelay, forKey: "closeDelay") } }
     var showCameraButton: Bool { didSet { store.set(showCameraButton, forKey: "showCameraButton") } }
     var mirrorFlip: Bool { didSet { store.set(mirrorFlip, forKey: "mirrorFlip") } }
+    var mirrorStyle: MirrorStyle { didSet { store.set(mirrorStyle.rawValue, forKey: "mirrorStyle") } }
+    var mirrorShape: MirrorShape { didSet { store.set(mirrorShape.rawValue, forKey: "mirrorShape") } }
 
     // MARK: Notch
     var expandedWidth: Double { didSet { store.set(expandedWidth, forKey: "expandedWidth") } }
@@ -63,6 +93,8 @@ final class Preferences {
         closeDelay = load("closeDelay", Defaults.closeDelay)
         showCameraButton = load("showCameraButton", Defaults.showCameraButton)
         mirrorFlip = load("mirrorFlip", Defaults.mirrorFlip)
+        mirrorStyle = MirrorStyle(rawValue: load("mirrorStyle", "")) ?? Defaults.mirrorStyle
+        mirrorShape = MirrorShape(rawValue: load("mirrorShape", "")) ?? Defaults.mirrorShape
         expandedWidth = load("expandedWidth", Defaults.expandedWidth)
         expandedHeight = load("expandedHeight", Defaults.expandedHeight)
         cornerRadius = load("cornerRadius", Defaults.cornerRadius)
@@ -82,6 +114,8 @@ final class Preferences {
         closeDelay = Defaults.closeDelay
         showCameraButton = Defaults.showCameraButton
         mirrorFlip = Defaults.mirrorFlip
+        mirrorStyle = Defaults.mirrorStyle
+        mirrorShape = Defaults.mirrorShape
         expandedWidth = Defaults.expandedWidth
         expandedHeight = Defaults.expandedHeight
         cornerRadius = Defaults.cornerRadius

@@ -54,8 +54,24 @@ private struct GeneralPane: View {
                 }
             }
             Card {
-                Row("Mirror button") { LiquidToggle(isOn: $prefs.showCameraButton) }
+                Row("Mirror") { LiquidToggle(isOn: $prefs.showCameraButton) }
+                Row("Style") {
+                    Segmented(options: MirrorStyle.allCases, selection: $prefs.mirrorStyle) { style in
+                        Text(style.title).font(.system(size: 12, weight: .semibold, design: .rounded))
+                    }
+                }
+                .dimmed(!prefs.showCameraButton)
+                Row("Shape") {
+                    Segmented(options: MirrorShape.allCases, selection: $prefs.mirrorShape) { shape in
+                        RoundedRectangle(cornerRadius: shape.cornerRadius(13), style: shape.style)
+                            .stroke(lineWidth: 1.6)
+                            .frame(width: 13, height: 13)
+                            .help(shape.title)
+                    }
+                }
+                .dimmed(!prefs.showCameraButton || prefs.mirrorStyle != .tiny)
                 Row("Flip like a mirror") { LiquidToggle(isOn: $prefs.mirrorFlip) }
+                    .dimmed(!prefs.showCameraButton)
             }
             PillButton("Restore Defaults", symbol: "arrow.counterclockwise") {
                 withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { prefs.resetToDefaults() }
@@ -225,6 +241,45 @@ private struct Row<Control: View>: View {
             control
         }
         .frame(height: 34)
+    }
+}
+
+/// Pill-style picker whose highlight slides between options.
+private struct Segmented<Value: Hashable, Label: View>: View {
+    let options: [Value]
+    @Binding var selection: Value
+    @ViewBuilder let label: (Value) -> Label
+    @Namespace private var highlight
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options, id: \.self) { option in
+                label(option)
+                    .frame(minWidth: 22)
+                    .padding(.horizontal, 8)
+                    .frame(height: 24)
+                    .foregroundStyle(.white.opacity(selection == option ? 1 : 0.5))
+                    .background {
+                        if selection == option {
+                            Capsule().fill(.white.opacity(0.18))
+                                .matchedGeometryEffect(id: "segment", in: highlight)
+                        }
+                    }
+                    .contentShape(Capsule())
+                    .onTapGesture {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { selection = option }
+                    }
+            }
+        }
+        .padding(2)
+        .background(Capsule().fill(.white.opacity(0.08)))
+    }
+}
+
+private extension View {
+    /// Fades and disables a row whose setting doesn't apply right now.
+    func dimmed(_ off: Bool) -> some View {
+        opacity(off ? 0.4 : 1).disabled(off)
     }
 }
 
