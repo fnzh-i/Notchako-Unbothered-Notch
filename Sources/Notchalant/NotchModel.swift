@@ -20,7 +20,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .sounds: 276
         case .notch, .alerts: 292
         case .music: 272
-        case .about: 326
+        case .about: 400
         }
     }
 }

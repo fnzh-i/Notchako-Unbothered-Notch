@@ -14,7 +14,48 @@ import Testing
         return url
     }
 
-    private func shelf() -> ShelfStore { ShelfStore(store: defaults, folder: dir.appendingPathComponent("Shelf")) }
+    // Test files live in a temporary folder, so most tests turn off the temp-file copying.
+    private func shelf(keepTemp: Bool = false) -> ShelfStore {
+        ShelfStore(store: defaults, folder: dir.appendingPathComponent("Shelf"), keepsTemporaryFiles: keepTemp)
+    }
+
+    @Test func renamedOrMovedFilesStayOnTheShelf() throws {
+        let a = try makeFile("draft.txt")
+        let s = shelf()
+        s.add([a])
+        let moved = dir.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: moved, withIntermediateDirectories: true)
+        let newURL = moved.appendingPathComponent("final.txt")
+        try FileManager.default.moveItem(at: a, to: newURL)
+        s.prune()
+        #expect(s.items.map(\.name) == ["final.txt"])
+        // And it's still there after quitting and opening the app again.
+        #expect(shelf().items.map { $0.url.resolvingSymlinksInPath() } == [newURL.resolvingSymlinksInPath()])
+    }
+
+    @Test func filesInTemporaryFoldersAreKeptSafe() throws {
+        let temp = try makeFile("Screenshot.png")
+        #expect(ShelfStore.isTemporary(temp))
+        #expect(!ShelfStore.isTemporary(URL(fileURLWithPath: NSHomeDirectory() + "/Documents/a.txt")))
+        let s = shelf(keepTemp: true)
+        s.add([temp])
+        let kept = try #require(s.items.first)
+        #expect(s.isOwned(kept.url))                       // copied into the shelf folder
+        try FileManager.default.removeItem(at: temp)       // macOS empties the temp folder…
+        #expect(shelf(keepTemp: true).items.map(\.name) == ["Screenshot.png"])   // …still there
+        s.add([kept.url])                                  // never copied twice
+        #expect(s.items.count == 1)
+    }
+
+    @Test func survivesAFullRestart() throws {
+        let a = try makeFile("a.txt"), b = try makeFile("b.txt")
+        shelf().add([a, b])
+        defaults.synchronize()
+        // A brand-new store reading the same saved settings = the app after a restart.
+        let reopened = ShelfStore(store: UserDefaults(suiteName: "shelf-\(dir.lastPathComponent)")!,
+                                  folder: dir.appendingPathComponent("Shelf"), keepsTemporaryFiles: false)
+        #expect(reopened.items.map(\.name) == ["a.txt", "b.txt"])
+    }
 
     @Test func addsFilesOnceAndRemembersThemAfterRestart() throws {
         let a = try makeFile("a.txt"), b = try makeFile("b.pdf")

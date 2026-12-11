@@ -45,6 +45,7 @@ The home page is made of widgets you arrange yourself. The notch flows to fit wh
 Drag anything onto the notch (files, folders, images from a web page, links or text) and it opens straight into the shelf. Things stay there, even after a restart, until you remove them.
 
 - **Click** an item to open it in its app (images open in Preview, and so on)
+- **Stays put:** items are still there after you quit the app or restart your Mac. If you rename or move a file, the shelf follows it. Things dropped from temporary places (like a screenshot preview or an email attachment) are copied somewhere safe first, since macOS clears those places out
 - **Drag it back out** to drop the full original file anywhere: Finder, Mail, Slack, a browser upload…
 - **Right-click** for Open, Show in Finder, Copy and Remove
 - Hover an item and click ✕ to remove it, or use 🗑 to clear the shelf
@@ -89,6 +90,8 @@ Click the gear in the open notch and the settings pour out of the notch itself, 
 All settings save automatically.
 
 ### Privacy
+
+**Local first.** Everything Notchalant keeps (your shelf, notes, widget layouts and settings) is stored on your Mac only. There are no accounts, no analytics and no tracking, and Notchalant never collects or sends any of your data.
 
 The camera only runs while a mirror is showing the live preview, and stops the moment you turn it off or the notch closes. Video is shown on screen only: nothing is recorded, saved or sent anywhere.
 

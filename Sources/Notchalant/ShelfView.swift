@@ -188,6 +188,9 @@ private struct EmptyShelf: View {
             Text(targeted ? "Let go to add" : "Drop files, images or links here")
                 .font(.system(size: 12, weight: .medium, design: .rounded))
                 .contentTransition(.opacity)
+            Label("Stays on this Mac, even after a restart", systemImage: "lock.fill")
+                .font(.system(size: 10, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.35))
         }
         .foregroundStyle(.white.opacity(targeted ? 0.9 : 0.5))
         .frame(maxWidth: .infinity, maxHeight: .infinity)

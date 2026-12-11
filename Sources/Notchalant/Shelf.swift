@@ -7,14 +7,35 @@ import UniformTypeIdentifiers
 /// out gives you the full original file.
 struct ShelfItem: Identifiable, Equatable {
     let url: URL
+    /// A macOS "bookmark" to the file: still finds it after it's renamed or moved.
+    var bookmark: Data?
     var id: URL { url }
     var name: String { url.lastPathComponent }
+
+    init(url: URL, bookmark: Data? = nil) {
+        self.url = url
+        self.bookmark = bookmark ?? (try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil))
+    }
+
+    /// Where the file is now, following renames and moves.
+    func resolved() -> ShelfItem? {
+        if FileManager.default.fileExists(atPath: url.path) { return self }
+        guard let bookmark else { return nil }
+        var stale = false
+        guard let found = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                                   relativeTo: nil, bookmarkDataIsStale: &stale),
+              FileManager.default.fileExists(atPath: found.path) else { return nil }
+        return ShelfItem(url: found.standardizedFileURL, bookmark: stale ? nil : bookmark)
+    }
 }
 
-/// The shelf: files you drop on the notch, kept until you remove them.
-/// Dropped files stay where they are (the shelf just remembers them).
-/// Things that aren't files yet, like an image dragged from a web page,
-/// are saved into Notchalant's own shelf folder.
+/// The shelf: files you drop on the notch, kept until you remove them, even
+/// after quitting the app or restarting the Mac. Everything stays on this Mac.
+///
+/// Your files stay where they are (the shelf just remembers them, and follows
+/// them if you rename or move them). Things that aren't files yet, like an
+/// image dragged from a web page, and files sitting in temporary folders that
+/// macOS empties on restart, are saved into Notchalant's own shelf folder.
 @Observable
 @MainActor
 final class ShelfStore {
@@ -31,12 +52,20 @@ final class ShelfStore {
     /// Types the notch accepts when you drop something on it.
     static let dropTypes: [UTType] = [.fileURL, .image, .url, .plainText]
 
-    init(store: UserDefaults = .standard, folder: URL = ShelfStore.defaultFolder) {
+    /// Copy files from temporary folders so they survive a restart.
+    @ObservationIgnored let keepsTemporaryFiles: Bool
+
+    init(store: UserDefaults = .standard, folder: URL = ShelfStore.defaultFolder, keepsTemporaryFiles: Bool = true) {
         self.store = store
         self.folder = folder
+        self.keepsTemporaryFiles = keepsTemporaryFiles
         let paths = store.stringArray(forKey: "shelfItems") ?? []
-        items = paths.map { ShelfItem(url: URL(fileURLWithPath: $0)) }
+        let bookmarks = store.array(forKey: "shelfBookmarks") as? [Data] ?? []
+        items = paths.enumerated().map { i, path in
+            ShelfItem(url: URL(fileURLWithPath: path), bookmark: i < bookmarks.count ? bookmarks[i] : nil)
+        }
         prune()
+        save()
         items.forEach(makeThumbnail)
     }
 
@@ -44,11 +73,17 @@ final class ShelfStore {
 
     func add(_ urls: [URL]) {
         for url in urls where url.isFileURL {
-            let url = url.standardizedFileURL
-            guard !items.contains(where: { $0.url == url }),
-                  FileManager.default.fileExists(atPath: url.path) else { continue }
-            items.append(ShelfItem(url: url))
-            makeThumbnail(ShelfItem(url: url))
+            var url = url.standardizedFileURL
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            // macOS empties temporary folders, so keep our own copy.
+            if keepsTemporaryFiles && Self.isTemporary(url) && !isOwned(url),
+               let copy = Self.copyUnique(url, into: folder) {
+                url = copy
+            }
+            guard !items.contains(where: { $0.url == url }) else { continue }
+            let item = ShelfItem(url: url)
+            items.append(item)
+            makeThumbnail(item)
         }
         save()
     }
@@ -71,19 +106,46 @@ final class ShelfStore {
 
     func clear() { items.forEach(remove) }
 
-    /// Drops files that were moved or deleted elsewhere.
+    /// Follows files that were renamed or moved, and drops ones that were deleted.
     func prune() {
-        let before = items.count
-        items.removeAll { !FileManager.default.fileExists(atPath: $0.url.path) }
-        if items.count != before { save() }
+        let before = items
+        items = items.compactMap { $0.resolved() }
+        for item in items where before.first(where: { $0.url == item.url }) == nil { makeThumbnail(item) }
+        if items != before { save() }
+    }
+
+    /// Folders macOS clears out (on restart or now and then).
+    nonisolated static func isTemporary(_ url: URL) -> Bool {
+        let path = url.resolvingSymlinksInPath().path
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let roots = ["/private/var/folders/", "/var/folders/", "/private/tmp/", "/tmp/",
+                     URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath().path + "/",
+                     home + "/Library/Caches/", home + "/.Trash/"]
+        return roots.contains { path.hasPrefix($0) } || path.contains("/Library/Containers/") && path.contains("/tmp/")
+    }
+
+    /// Copies a file into `folder`, adding " 2", " 3"… instead of overwriting.
+    nonisolated static func copyUnique(_ source: URL, into folder: URL) -> URL? {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var url = folder.appendingPathComponent(source.lastPathComponent)
+        let base = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            let name = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
+            url = folder.appendingPathComponent(name)
+            n += 1
+        }
+        return (try? FileManager.default.copyItem(at: source, to: url)) != nil ? url : nil
     }
 
     func isOwned(_ url: URL) -> Bool {
         url.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/")
     }
 
+    /// Saved on this Mac only (Notchalant's settings file), right away.
     private func save() {
         store.set(items.map(\.url.path), forKey: "shelfItems")
+        store.set(items.map { $0.bookmark ?? Data() }, forKey: "shelfBookmarks")
     }
 
     // MARK: Actions
