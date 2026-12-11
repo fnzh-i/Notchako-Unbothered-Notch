@@ -38,6 +38,8 @@ struct ShelfView: View {
     let model: NotchModel
     @State private var scroll = ShelfScroll()
     @State private var position = ScrollPosition()
+    /// Where the shelf was scrolled to when your drag began.
+    @State private var panStart: CGFloat?
 
     var body: some View {
         let shelf = model.shelf
@@ -97,7 +99,7 @@ struct ShelfView: View {
     private var tiles: some View {
         HStack(spacing: 6) {
             ForEach(model.shelf.items) { item in
-                ShelfTile(model: model, item: item)
+                ShelfTile(model: model, item: item, pan: pan, panEnded: panEnded)
                     .transition(.asymmetric(
                         insertion: .scale(scale: 0.3, anchor: .top).combined(with: .opacity),
                         removal: .scale(scale: 0.6).combined(with: .opacity)))
@@ -105,7 +107,30 @@ struct ShelfView: View {
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 3)       // room for the hover grow
+        // Dragging in the gaps between items scrolls too.
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 3)
+            .onChanged { pan($0.translation.width) }
+            .onEnded { panEnded($0.predictedEndTranslation.width) })
         .animation(.spring(response: 0.4, dampingFraction: 0.68), value: model.shelf.items)
+    }
+
+    // MARK: Drag to scroll
+
+    /// Follows your pointer, like pulling a strip of photos sideways.
+    private func pan(_ dx: CGFloat) {
+        guard scroll.overflows else { return }
+        if panStart == nil { panStart = scroll.offset }
+        position.scrollTo(x: scroll.clamped((panStart ?? 0) - dx))
+    }
+
+    /// Let go: it glides on a little in the direction you flicked, then settles.
+    private func panEnded(_ predictedDX: CGFloat) {
+        guard let start = panStart else { return }
+        panStart = nil
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+            position.scrollTo(x: scroll.clamped(start - predictedDX))
+        }
     }
 }
 
@@ -124,6 +149,9 @@ struct ShelfScroll: Equatable {
         let progress = min(max(offset / (content - visible), 0), 1)
         return progress * (1 - thumbLength)
     }
+
+    /// Keeps a scroll offset between the start and the end of the shelf.
+    func clamped(_ x: CGFloat) -> CGFloat { min(max(x, 0), max(content - visible, 0)) }
 
     /// Scroll offset that puts the thumb's middle under `fraction` of the track.
     func offset(at fraction: CGFloat) -> CGFloat {
@@ -176,6 +204,41 @@ private struct ShelfScrollBar: View {
     }
 }
 
+/// Starts a real macOS file drag from the shelf, so you can drop the full
+/// original file into Finder, Mail, a browser and so on.
+@MainActor
+final class ShelfDragOut: NSObject, NSDraggingSource {
+    private static var current: ShelfDragOut?
+    private let model: NotchModel
+
+    private init(model: NotchModel) { self.model = model }
+
+    static func begin(_ item: ShelfItem, thumbnail: NSImage?, model: NotchModel) {
+        guard let event = NSApp.currentEvent, let view = event.window?.contentView else { return }
+        let source = ShelfDragOut(model: model)
+        current = source
+        let dragItem = NSDraggingItem(pasteboardWriter: item.url as NSURL)
+        let image = thumbnail ?? NSWorkspace.shared.icon(forFile: item.url.path)
+        let point = view.convert(event.locationInWindow, from: nil)
+        dragItem.setDraggingFrame(NSRect(x: point.x - 32, y: point.y - 32, width: 64, height: 64), contents: image)
+        model.dragOutBegan()
+        view.beginDraggingSession(with: [dragItem], event: event, source: source)
+    }
+
+    nonisolated func draggingSession(_ session: NSDraggingSession,
+                                     sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .outsideApplication ? [.copy, .generic] : []
+    }
+
+    nonisolated func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint,
+                                     operation: NSDragOperation) {
+        MainActor.assumeIsolated {
+            model.mouseUp()          // the notch can close again
+            Self.current = nil
+        }
+    }
+}
+
 private struct EmptyShelf: View {
     let targeted: Bool
     let radius: CGFloat
@@ -207,11 +270,32 @@ private struct EmptyShelf: View {
 
 // MARK: - One item
 
+/// What a drag on a shelf item means: sideways scrolls the shelf, pulling
+/// it up or down out of the row takes the file out.
+enum ShelfDragIntent: Equatable {
+    case undecided, scroll, takeOut
+
+    static func classify(_ t: CGSize, current: ShelfDragIntent) -> ShelfDragIntent {
+        switch current {
+        case .takeOut: return .takeOut
+        case .scroll:
+            // Started sideways, then pulled well out of the row: take it out after all.
+            return abs(t.height) > 44 ? .takeOut : .scroll
+        case .undecided:
+            guard max(abs(t.width), abs(t.height)) >= 6 else { return .undecided }
+            return abs(t.height) > abs(t.width) * 0.8 ? .takeOut : .scroll
+        }
+    }
+}
+
 private struct ShelfTile: View {
     let model: NotchModel
     let item: ShelfItem
+    let pan: (CGFloat) -> Void
+    let panEnded: (CGFloat) -> Void
     @State private var hovering = false
     @State private var pressed = false
+    @State private var intent = ShelfDragIntent.undecided
 
     var body: some View {
         let shelf = model.shelf
@@ -267,15 +351,21 @@ private struct ShelfTile: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { pressed = false }
             shelf.open(item)
         }
-        // Drag it back out: you get the full original file.
-        .onDrag {
-            model.dragOutBegan()
-            return shelf.dragProvider(for: item)
-        } preview: {
-            if let thumb = shelf.thumbnails[item.url] {
-                Image(nsImage: thumb).resizable().aspectRatio(contentMode: .fit).frame(width: 64, height: 64)
+        // Drag sideways to scroll; pull it out of the row to take the full file with you.
+        .gesture(DragGesture(minimumDistance: 3)
+            .onChanged { v in
+                let next = ShelfDragIntent.classify(v.translation, current: intent)
+                if next == .takeOut && intent != .takeOut {
+                    if intent == .scroll { panEnded(0) }
+                    ShelfDragOut.begin(item, thumbnail: shelf.thumbnails[item.url], model: model)
+                }
+                intent = next
+                if intent == .scroll { pan(v.translation.width) }
             }
-        }
+            .onEnded { v in
+                if intent == .scroll { panEnded(v.predictedEndTranslation.width) }
+                intent = .undecided
+            })
         .contextMenu {
             Button("Open") { shelf.open(item) }
             Button("Show in Finder") { shelf.reveal(item) }

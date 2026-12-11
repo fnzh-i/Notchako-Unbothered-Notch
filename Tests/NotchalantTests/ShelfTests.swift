@@ -156,3 +156,26 @@ import Testing
         #expect(s.offset(at: 0.5) == 200)
     }
 }
+
+@Suite struct ShelfDragTests {
+    @Test func sidewaysScrollsAndPullingOutTakesTheFile() {
+        #expect(ShelfDragIntent.classify(CGSize(width: 3, height: 1), current: .undecided) == .undecided)
+        #expect(ShelfDragIntent.classify(CGSize(width: -20, height: 4), current: .undecided) == .scroll)
+        #expect(ShelfDragIntent.classify(CGSize(width: 3, height: 18), current: .undecided) == .takeOut)
+        #expect(ShelfDragIntent.classify(CGSize(width: 2, height: -15), current: .undecided) == .takeOut)
+    }
+
+    @Test func aScrollOnlyTurnsIntoTakingOutWhenPulledFarOut() {
+        #expect(ShelfDragIntent.classify(CGSize(width: -80, height: 30), current: .scroll) == .scroll)
+        #expect(ShelfDragIntent.classify(CGSize(width: -80, height: 60), current: .scroll) == .takeOut)
+        #expect(ShelfDragIntent.classify(.zero, current: .takeOut) == .takeOut)
+    }
+
+    @Test func scrollingStopsAtBothEnds() {
+        let s = ShelfScroll(offset: 0, content: 800, visible: 400)
+        #expect(s.clamped(-50) == 0)
+        #expect(s.clamped(250) == 250)
+        #expect(s.clamped(900) == 400)
+        #expect(ShelfScroll(offset: 0, content: 300, visible: 400).clamped(100) == 0)
+    }
+}

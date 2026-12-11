@@ -46,7 +46,8 @@ Drag anything onto the notch (files, folders, images from a web page, links or t
 
 - **Click** an item to open it in its app (images open in Preview, and so on)
 - **Stays put:** items are still there after you quit the app or restart your Mac. If you rename or move a file, the shelf follows it. Things dropped from temporary places (like a screenshot preview or an email attachment) are copied somewhere safe first, since macOS clears those places out
-- **Drag it back out** to drop the full original file anywhere: Finder, Mail, Slack, a browser upload…
+- **Scroll** by dragging the shelf left or right (it glides a little when you flick), with the scroll bar, or by swiping on the trackpad
+- **Drag it back out** (pull an item up or down out of the row) to drop the full original file anywhere: Finder, Mail, Slack, a browser upload…
 - **Right-click** for Open, Show in Finder, Copy and Remove
 - Hover an item and click ✕ to remove it, or use 🗑 to clear the shelf
 - **AirDrop:** drop anything on the AirDrop box at the right of the shelf and the AirDrop window opens, ready to send. Click the box to AirDrop everything on the shelf at once
@@ -80,7 +81,7 @@ Small "peek" alerts slide out of the notch when:
 
 Click the gear in the open notch and the settings pour out of the notch itself, in the same style. Click the gear again, or anywhere outside, to pour them back in.
 
-- **General:** open at login, haptic feedback, Quit Notchalant, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
+- **General:** open at login, haptic feedback (a little tap when the notch opens and when Notchalant starts; you feel it on a Force Touch trackpad), Quit Notchalant, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
 - **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
 - **Music:** show now playing, show the wings while closed, bars (Live audio or Animated), colour from album art, app icon
 - **Sounds:** on/off, volume, bubble size, pop on hover, pop on click, with Try it buttons

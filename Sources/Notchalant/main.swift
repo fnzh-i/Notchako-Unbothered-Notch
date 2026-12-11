@@ -25,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         battery.start()
         model.startMusic()
         AirDrop.cleanUp()
+        // Wait for the notch to appear on screen, then say hello.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [model] in model.launchHaptic() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
