@@ -6,6 +6,8 @@ enum AppInfo {
     static let creator = "Evert Matthew Matias"
     static let email = "fanshi.dev@gmail.com"
     static let github = URL(string: "https://github.com/fnzh-i/Notchalant")!
+    /// The free GitHub version, which can also show music playing in browsers.
+    static let githubDownload = URL(string: "https://github.com/fnzh-i/Notchalant/releases/latest")!
 
     /// The logo, built into the app binary itself so it shows up whether the
     /// app runs as Notchalant.app or straight from the terminal.

@@ -120,6 +120,15 @@ open build/Notchalant.app
 
 You can drag `build/Notchalant.app` into your Applications folder. The first time you open the mirror, macOS asks for camera permission. The first time music plays, it asks for permission to record system audio (used only for the bouncing bars).
 
+### Mac App Store version
+
+```bash
+./scripts/appstore.sh
+open build/AppStore/Notchalant.app
+```
+
+This builds the sandboxed version for the Mac App Store. It runs on Apple silicon and Intel and uses only public Apple APIs, so music comes from Apple Music and Spotify instead of every app. Run it without settings to get a test build for your own Mac. With your Apple Developer signing details, it also makes the `.pkg` to upload. See [Support/AppStore/README.md](Support/AppStore/README.md) for the full guide and the ready-to-paste App Store listing.
+
 ### Straight from the terminal (for development)
 
 ```bash
@@ -170,7 +179,9 @@ Sources/
 │   ├── NotchView.swift        What each state shows
 │   ├── BatteryMonitor.swift   Push-based battery updates
 │   ├── Camera.swift           Camera mirror (runs only while visible)
-│   ├── NowPlaying.swift       Reads and controls "Now Playing" from any app
+│   ├── NowPlaying.swift       "Now Playing" model and controls (shared)
+│   ├── NowPlayingAdapter.swift  GitHub version: any app, via the MediaRemote helper
+│   ├── NowPlayingScripted.swift App Store version: Apple Music and Spotify, via Apple Events
 │   ├── AudioVisualizer.swift  Beat-synced bars (system audio → 4 frequency bands)
 │   ├── MusicViews.swift       Music player and the closed-notch "wings"
 │   ├── Layouts.swift          Widget options, layout profiles and saving
@@ -193,7 +204,8 @@ Sources/
     ├── FluidTextTransition.swift  Animated text replacement
     └── SoftEdgeMask.swift         Soft top/bottom fade mask
 Support/
-├── Info.plist             App identity and camera/audio permission messages
+├── Info.plist             App identity, version, category and permission messages
+├── AppStore/              Mac App Store sandbox rules, privacy manifest and publishing guide
 ├── Sounds/                Hover and click pop sounds (built into the app)
 ├── Notako/                Tako logo (SVG, built into the app)
 ├── Logo.png               Original logo artwork
@@ -203,7 +215,9 @@ Support/
 Vendor/
 └── mediaremote-adapter/   Now Playing helper (BSD-3 licence, see below)
 scripts/
-├── bundle.sh              Builds Notchalant.app
+├── bundle.sh              Builds Notchalant.app (GitHub version)
+├── appstore.sh            Builds, signs and packages the Mac App Store version
+├── appstore-screenshots.swift  Makes 2880×1800 App Store screenshots
 ├── build-adapter.sh       Builds the Now Playing helper framework
 └── make-icon.swift        Regenerates the icon files from Logo.png
 Tests/

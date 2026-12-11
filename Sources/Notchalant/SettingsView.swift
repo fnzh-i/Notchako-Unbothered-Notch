@@ -149,6 +149,15 @@ private struct MusicPane: View {
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .foregroundStyle(.white.opacity(0.45))
                 .lineLimit(2)
+            #if APPSTORE
+            // The App Store only allows public APIs, which can't see browsers.
+            HStack(spacing: 6) {
+                Text("Want browser music support?")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.45))
+                LinkText("Download from GitHub", url: AppInfo.githubDownload)
+            }
+            #endif
         }
         .onChange(of: prefs.showMusicActivity) { model.musicChanged() }
         .onChange(of: prefs.visualizerMode) { model.musicChanged() }
@@ -159,7 +168,7 @@ private struct MusicPane: View {
         if let info = model.nowPlaying.info {
             return (info.playing ? "Playing: " : "Paused: ") + info.title
         }
-        return "Works with Spotify, Apple Music, browsers and more. \"Live audio\" makes the bars follow the beat."
+        return model.nowPlaying.supportedApps + " \"Live audio\" makes the bars follow the beat."
     }
 }
 

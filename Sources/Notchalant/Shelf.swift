@@ -14,17 +14,38 @@ struct ShelfItem: Identifiable, Equatable {
 
     init(url: URL, bookmark: Data? = nil) {
         self.url = url
-        self.bookmark = bookmark ?? (try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil))
+        self.bookmark = bookmark ?? (try? url.bookmarkData(options: Self.createOptions,
+                                                           includingResourceValuesForKeys: nil, relativeTo: nil))
     }
 
+    /// The Mac App Store build runs in Apple's sandbox, where a file you
+    /// dropped can only be opened again after a restart through a
+    /// "security-scoped" bookmark.
+    #if APPSTORE
+    static let createOptions: URL.BookmarkCreationOptions = [.withSecurityScope]
+    static let resolveOptions: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI, .withoutMounting]
+    #else
+    static let createOptions: URL.BookmarkCreationOptions = []
+    static let resolveOptions: URL.BookmarkResolutionOptions = [.withoutUI, .withoutMounting]
+    #endif
+
+    /// Files the sandbox has already opened for us this session.
+    @MainActor private static var accessing: Set<String> = []
+
     /// Where the file is now, following renames and moves.
-    func resolved() -> ShelfItem? {
-        if FileManager.default.fileExists(atPath: url.path) { return self }
+    @MainActor func resolved() -> ShelfItem? {
+        if Self.accessing.contains(url.path) || bookmark == nil || !Self.createOptions.contains(.withSecurityScope),
+           FileManager.default.fileExists(atPath: url.path) {
+            return self
+        }
         guard let bookmark else { return nil }
         var stale = false
-        guard let found = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
-                                   relativeTo: nil, bookmarkDataIsStale: &stale),
-              FileManager.default.fileExists(atPath: found.path) else { return nil }
+        guard let found = try? URL(resolvingBookmarkData: bookmark, options: Self.resolveOptions,
+                                   relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+        if Self.createOptions.contains(.withSecurityScope), found.startAccessingSecurityScopedResource() {
+            Self.accessing.insert(found.standardizedFileURL.path)
+        }
+        guard FileManager.default.fileExists(atPath: found.path) else { return nil }
         return ShelfItem(url: found.standardizedFileURL, bookmark: stale ? nil : bookmark)
     }
 }
