@@ -38,6 +38,9 @@ final class NotchPanelController {
     private var isHovering = false
     private var centerX: CGFloat = 0
     private var topY: CGFloat = 0
+    /// Drag pasteboard count at the last mouse-down: if it changes during a
+    /// drag, a file (not just the mouse) is being dragged.
+    private var dragCountAtMouseDown = NSPasteboard(name: .drag).changeCount
 
     init(model: NotchModel) {
         self.model = model
@@ -54,18 +57,30 @@ final class NotchPanelController {
 
         // Event-driven hover detection (no timers). Global = other apps are
         // in front; local = the mouse is over our own panel.
-        let handler: (NSEvent) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated { self?.mouseMoved() }
+        let handler: (NSEvent) -> Void = { [weak self] e in
+            let dragging = e.type == .leftMouseDragged
+            MainActor.assumeIsolated { self?.mouseMoved(dragging: dragging) }
         }
         if let g = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: handler) {
             monitors.append(g)
         }
         // Clicking anywhere outside the open Settings closes it.
         if let c = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown], handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.clickedOutside() }
+            MainActor.assumeIsolated {
+                self?.dragCountAtMouseDown = NSPasteboard(name: .drag).changeCount
+                self?.clickedOutside()
+            }
         }) {
             monitors.append(c)
         }
+        let up: (NSEvent) -> Void = { [weak self] _ in MainActor.assumeIsolated { self?.mouseUp() } }
+        if let u = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp], handler: up) { monitors.append(u) }
+        if let u = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp, .leftMouseDown], handler: { [weak self] e in
+            if e.type == .leftMouseUp { up(e) } else {
+                MainActor.assumeIsolated { self?.dragCountAtMouseDown = NSPasteboard(name: .drag).changeCount }
+            }
+            return e
+        }) { monitors.append(u) }
         if let l = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .mouseExited], handler: { e in
             handler(e); return e
         }) {
@@ -104,12 +119,26 @@ final class NotchPanelController {
         model.closeSettings()
     }
 
-    private func mouseMoved() {
+    private func mouseUp() {
+        model.mouseUp()
+        // The mouse may have ended up somewhere else during the drag.
+        mouseMoved(dragging: false)
+    }
+
+    private func mouseMoved(dragging: Bool = false) {
         let p = NSEvent.mouseLocation
         // Cheap early exit: ignore anything far from the top of the screen.
         if !isHovering && p.y < topY - 60 && model.page != .settings { return }
 
         let inside = hotRect().contains(p)
+        // Dragging a file onto the notch opens the shelf.
+        if inside && dragging && NSPasteboard(name: .drag).changeCount != dragCountAtMouseDown
+            && model.page != .shelf {
+            isHovering = true
+            panel.ignoresMouseEvents = false
+            model.fileDragEntered()
+            return
+        }
         guard inside != isHovering else { return }
         isHovering = inside
         panel.ignoresMouseEvents = !inside

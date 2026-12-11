@@ -7,7 +7,7 @@ enum NotchState: Equatable {
     case expanded    // full panel on hover
 }
 
-enum ExpandedPage: Equatable { case home, mirror, settings }
+enum ExpandedPage: Equatable { case home, mirror, settings, shelf }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general = "General", notch = "Notch", music = "Music", alerts = "Alerts", about = "About"
@@ -16,7 +16,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     /// Height of each tab's content, so the liquid resizes to fit.
     var bodyHeight: CGFloat {
         switch self {
-        case .general: 352
+        case .general: 386
         case .notch, .alerts: 292
         case .music: 272
         case .about: 292
@@ -40,6 +40,13 @@ final class NotchModel {
     let prefs: Preferences
     let camera = CameraController()
     let nowPlaying = NowPlayingController()
+    let shelf: ShelfStore
+    /// A file is being dragged over the open notch.
+    var dropTargeted = false
+    /// You're dragging something out of the shelf: stay open until you let go.
+    @ObservationIgnored private(set) var draggingOut = false
+    /// Dev tools: rendering still images.
+    @ObservationIgnored var isSnapshot = false
     @ObservationIgnored let audioTap = AudioLevelTap()
 
     var state: NotchState = .collapsed
@@ -68,9 +75,12 @@ final class NotchModel {
     @ObservationIgnored private var collapseWork: DispatchWorkItem?
     @ObservationIgnored private var peekWork: DispatchWorkItem?
 
-    init(prefs: Preferences) {
+    init(prefs: Preferences, shelf: ShelfStore? = nil) {
         self.prefs = prefs
+        self.shelf = shelf ?? ShelfStore()
     }
+
+    static let shelfHeight: CGFloat = 150
 
     // MARK: Springs (tunable in Settings → Notch)
 
@@ -109,6 +119,8 @@ final class NotchModel {
                 return CGSize(width: width, height: notchSize.height + Preferences.mirrorHeight)
             case .settings:
                 return CGSize(width: max(width, 540), height: notchSize.height + settingsTab.bodyHeight)
+            case .shelf:
+                return CGSize(width: width, height: notchSize.height + Self.shelfHeight)
             }
         }
     }
@@ -161,6 +173,7 @@ final class NotchModel {
     func hoverEnded() {
         isHovering = false
         openWork?.cancel(); openWork = nil
+        if draggingOut { return }       // closes after you drop it somewhere
         // Settings stay open until you close them or click elsewhere.
         guard state == .expanded, page != .settings, collapseWork == nil else { return }
         scheduleCollapse(after: prefs.closeDelay)
@@ -202,6 +215,32 @@ final class NotchModel {
 
     func show(_ page: ExpandedPage) {
         morph(openAnimation) { self.page = page }
+    }
+
+    // MARK: Shelf
+
+    /// A file drag reached the notch: open straight into the shelf.
+    func fileDragEntered() {
+        hoverBegan()
+        if page != .shelf { show(.shelf) }
+    }
+
+    /// Something was dropped anywhere on the open notch.
+    func dropped(_ providers: [NSItemProvider]) -> Bool {
+        let ok = shelf.handleDrop(providers)
+        if ok && page != .shelf { show(.shelf) }
+        return ok
+    }
+
+    func dragOutBegan() { draggingOut = true }
+
+    /// Mouse button released anywhere (from the panel's event monitor).
+    func mouseUp() {
+        guard draggingOut else { return }
+        draggingOut = false
+        // The file may have been moved out of its folder by the drop.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.shelf.prune() }
+        if !isHovering && state == .expanded { scheduleCollapse(after: prefs.closeDelay) }
     }
 
     // MARK: Settings

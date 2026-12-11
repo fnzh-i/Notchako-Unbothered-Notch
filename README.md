@@ -28,6 +28,18 @@ Hover over the notch and it flows open: mid-motion it takes the shape of the sha
 | **Expanded** (on hover) | Clock, date and battery, plus mirror, settings and quit buttons. When music is playing, a music player replaces the clock |
 | **Mirror** | A live camera preview, so you can check yourself before a call. By default a camera icon sits next to the gear; click it and the notch grows while the button pours down into a live mirror tile (press the slashed camera next to the gear to turn it off); you can switch to a full-size mirror instead |
 
+### Shelf
+
+Drag anything onto the notch (files, folders, images from a web page, links or text) and it opens straight into the shelf. Things stay there, even after a restart, until you remove them.
+
+- **Click** an item to open it in its app (images open in Preview, and so on)
+- **Drag it back out** to drop the full original file anywhere: Finder, Mail, Slack, a browser upload…
+- **Right-click** for Open, Show in Finder, Copy and Remove
+- Hover an item and click ✕ to remove it, or use 🗑 to clear the shelf
+- Open it any time with the tray button next to ⏻
+
+Files you drop stay where they are; the shelf only remembers them, and removing one never deletes your file. Images, links and text that aren't files yet are saved in `~/Library/Application Support/Notchalant/Shelf` and deleted when you remove them.
+
 ### Music player
 
 Works with any app that shows up in macOS "Now Playing": Spotify, Apple Music, YouTube or Netflix in a browser, podcasts and more.
@@ -50,7 +62,7 @@ Small "peek" alerts slide out of the notch when:
 
 Click the gear in the open notch and the settings pour out of the notch itself, in the same style. Click ✕ or anywhere outside to pour them back in.
 
-- **General:** haptic feedback, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
+- **General:** open at login, haptic feedback, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
 - **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
 - **Music:** show now playing, show the wings while closed, bars (Live audio or Animated), colour from album art, app icon
 - **Alerts:** turn each alert on or off, set the low-battery level and how long alerts stay on screen, and try each one
@@ -137,6 +149,9 @@ Sources/
 │   ├── NowPlaying.swift       Reads and controls "Now Playing" from any app
 │   ├── AudioVisualizer.swift  Beat-synced bars (system audio → 4 frequency bands)
 │   ├── MusicViews.swift       Music player and the closed-notch "wings"
+│   ├── Shelf.swift            Shelf storage: drops, thumbnails, open/reveal/copy
+│   ├── ShelfView.swift        Shelf page, tray button and drag in/out
+│   ├── LoginItem.swift        "Open at login" (macOS Login Items)
 │   ├── Preferences.swift      Saved user settings
 │   ├── SettingsView.swift     In-notch settings and custom liquid controls
 │   ├── AppInfo.swift          App name, version and credits
@@ -162,7 +177,7 @@ scripts/
 └── make-icon.swift        Regenerates the icon files from Logo.png
 Tests/
 ├── FluidMotionTests/      Number accuracy, carries and easing tests
-└── NotchalantTests/       Settings, notch sizing, battery alert and music tests
+└── NotchalantTests/       Settings, notch sizing, battery alert, music and shelf tests
 ```
 
 ## Tuning the feel
@@ -187,9 +202,9 @@ Pass `nil` to `RollingCounter` while data is loading. It shows a placeholder ins
 
 - [x] Now playing and media controls
 - [ ] Volume and brightness display
-- [ ] File shelf (drag files onto the notch)
+- [x] File shelf (drag files onto the notch)
 - [ ] Calendar events
-- [ ] Launch at login
+- [x] Launch at login
 
 ## Credits
 

@@ -1,0 +1,80 @@
+import Foundation
+import Testing
+@testable import Notchalant
+
+@MainActor @Suite struct ShelfTests {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("shelf-test-\(UUID())")
+    var defaults: UserDefaults { UserDefaults(suiteName: "shelf-\(dir.lastPathComponent)")! }
+
+    private func makeFile(_ name: String) throws -> URL {
+        let docs = dir.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        let url = docs.appendingPathComponent(name)
+        try Data("hello".utf8).write(to: url)
+        return url
+    }
+
+    private func shelf() -> ShelfStore { ShelfStore(store: defaults, folder: dir.appendingPathComponent("Shelf")) }
+
+    @Test func addsFilesOnceAndRemembersThemAfterRestart() throws {
+        let a = try makeFile("a.txt"), b = try makeFile("b.pdf")
+        let s = shelf()
+        s.add([a, b, a])
+        #expect(s.items.map(\.name) == ["a.txt", "b.pdf"])
+        #expect(shelf().items.map(\.name) == ["a.txt", "b.pdf"])
+    }
+
+    @Test func removingNeverDeletesYourOwnFiles() throws {
+        let a = try makeFile("keep.txt")
+        let s = shelf()
+        s.add([a])
+        s.remove(s.items[0])
+        #expect(s.items.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: a.path))
+    }
+
+    @Test func droppedImagesAreSavedAsRealFilesAndCleanedUp() throws {
+        let s = shelf()
+        let url = try #require(s.addData(Data([0x89, 0x50]), name: "photo.png"))
+        let again = try #require(s.addData(Data([1]), name: "photo.png"))
+        #expect(url.lastPathComponent == "photo.png")
+        #expect(again.lastPathComponent == "photo 2.png")      // never overwrites
+        #expect(s.isOwned(url))
+        s.clear()
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @Test func filesMovedElsewhereDisappearFromTheShelf() throws {
+        let a = try makeFile("moved.txt")
+        let s = shelf()
+        s.add([a])
+        try FileManager.default.removeItem(at: a)
+        s.prune()
+        #expect(s.items.isEmpty)
+    }
+
+    @Test func dragProviderGivesTheFullFile() throws {
+        let a = try makeFile("full.txt")
+        let s = shelf()
+        s.add([a])
+        let p = s.dragProvider(for: s.items[0])
+        #expect(p.hasItemConformingToTypeIdentifier("public.file-url"))
+    }
+
+    @Test func filenamesAreSafe() {
+        #expect(ShelfStore.filename("a/b:c", ext: "txt") == "a-b-c.txt")
+        #expect(ShelfStore.filename("pic.PNG", ext: "png") == "pic.PNG")
+        #expect(ShelfStore.filename("  ", ext: "webloc") == "Item.webloc")
+    }
+
+    @Test func draggingAFileOpensTheShelfAndDraggingOutKeepsItOpen() {
+        let model = NotchModel(prefs: Preferences(store: defaults), shelf: shelf())
+        model.fileDragEntered()
+        #expect(model.state == .expanded && model.page == .shelf)
+        model.dragOutBegan()
+        model.hoverEnded()                 // mouse leaves while dragging out
+        #expect(model.state == .expanded)  // still open until you let go
+        model.mouseUp()
+        #expect(!model.draggingOut)
+    }
+}

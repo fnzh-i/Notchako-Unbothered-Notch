@@ -87,6 +87,7 @@ enum DevTools {
 
         // Home page with the top-strip controls, on a black notch.
         let home = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.home")!))
+        home.isSnapshot = true
         home.notchSize = CGSize(width: 200, height: 34)
         home.state = .expanded
         home.battery = BatteryInfo(percent: 71, isCharging: true, isPluggedIn: true)
@@ -101,8 +102,30 @@ enum DevTools {
             MirrorGlyph(size: 16); MirrorGlyph(size: 64); MirrorGlyph(size: 64, off: true)
         }.foregroundStyle(.white).padding(30).background(.black), "mirror_icons", to: dir)
 
+        // Shelf: empty, and with a few things on it.
+        let shelfDir = dir.appendingPathComponent("shelf-demo")
+        try? FileManager.default.createDirectory(at: shelfDir, withIntermediateDirectories: true)
+        let shelfModel = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.shelf")!),
+                                    shelf: ShelfStore(store: UserDefaults(suiteName: "notchalant.snapshot.shelf")!,
+                                                      folder: shelfDir))
+        shelfModel.isSnapshot = true
+        shelfModel.shelf.clear()
+        shelfModel.state = .expanded
+        shelfModel.page = .shelf
+        save(NotchView(model: shelfModel).frame(width: 760, height: 220).background(Color(white: 0.3)), "shelf_empty", to: dir)
+        if let tiff = demoArtwork().tiffRepresentation, let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            shelfModel.shelf.addData(png, name: "Sunset.png")
+        }
+        shelfModel.shelf.addData(Data("Notes".utf8), name: "Meeting notes.txt")
+        shelfModel.shelf.add([URL(fileURLWithPath: "/System/Applications/Calculator.app")])
+        Thread.sleep(forTimeInterval: 0.5)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.5))   // let thumbnails arrive
+        save(NotchView(model: shelfModel).frame(width: 760, height: 220).background(Color(white: 0.3)), "shelf_items", to: dir)
+        shelfModel.shelf.clear()
+
         // Music: player on the home page, and the "wings" while closed.
         let music = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.music")!))
+        music.isSnapshot = true
         music.startMusicPreview(NowPlayingInfo(
             title: "Midnight Drive", artist: "The Notchalants", album: "Demo", bundleID: "com.apple.Music",
             appBundleID: "com.apple.Music", playing: true, rate: 1, duration: 214, elapsed: 83, timestamp: .now,
@@ -118,6 +141,7 @@ enum DevTools {
 
         // Every settings tab, exactly as it renders inside the notch.
         let model = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot")!))
+        model.isSnapshot = true
         for tab in SettingsTab.allCases {
             model.settingsTab = tab
             let v = NotchSettingsView(model: model)

@@ -42,10 +42,23 @@ struct NotchSettingsView: View {
 
 private struct GeneralPane: View {
     @Bindable var prefs: Preferences
+    @State private var openAtLogin = LoginItem.isEnabled
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 10) {
             Card {
+                Row("Open at login") {
+                    LiquidToggle(isOn: Binding(
+                        get: { openAtLogin },
+                        set: { on in
+                            openAtLogin = on
+                            // Show the real result (macOS might need approval first).
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                withAnimation { openAtLogin = LoginItem.set(on) }
+                            }
+                        }))
+                }
+                .dimmed(!LoginItem.isSupported)
                 Row("Haptic feedback") { LiquidToggle(isOn: $prefs.hapticsEnabled) }
                 Row("Open delay", detail: seconds(prefs.openDelay)) {
                     LiquidSlider(value: $prefs.openDelay, range: 0...0.5)

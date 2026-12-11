@@ -26,6 +26,7 @@ struct NotchView: View {
             content
                 .frame(width: size.width, height: size.height, alignment: .top)
                 .clipped()
+                .modifier(ShelfDropZone(model: model))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
@@ -90,6 +91,9 @@ struct NotchView: View {
                 case .settings:
                     NotchSettingsView(model: model).transition(.notchContent)
                         .padding(.top, model.notchSize.height)
+                case .shelf:
+                    ShelfView(model: model).transition(.notchContent)
+                        .padding(.top, model.notchSize.height)
                 }
             }
             .transition(.notchContent)
@@ -140,6 +144,7 @@ private struct HomeView: View {
             HStack(spacing: 0) {
                 HStack(spacing: 4) {
                     NotchButton(symbol: "power", help: "Quit Notchalant", plain: true) { NSApp.terminate(nil) }
+                    ShelfButton(model: model)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
 
