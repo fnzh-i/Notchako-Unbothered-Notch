@@ -428,9 +428,9 @@ struct ClockWidget: View {
                 }
             case .stacked:
                 VStack(alignment: .leading, spacing: -6 * scale) {
-                    FluidTextTransition(t.hours, enterOnMount: true)
+                    FluidDigits(t.hours, enterOnMount: true)
                         .font(.system(size: 32 * scale, weight: .bold, design: .rounded))
-                    FluidTextTransition(t.rest, enterOnMount: true)
+                    FluidDigits(t.rest, enterOnMount: true)
                         .font(.system(size: 32 * scale, weight: .bold, design: .rounded))
                         .foregroundStyle(.white.opacity(0.5))
                     if let dateText { label(dateText, size: 11).padding(.top, 8 * scale) }
@@ -442,7 +442,7 @@ struct ClockWidget: View {
                     if let dateText { label(dateText, size: 12) }
                 }
             case .minimal:
-                FluidTextTransition(t.main, enterOnMount: true)
+                FluidDigits(t.main, enterOnMount: true)
                     .font(.system(size: 42 * scale, weight: .light, design: .rounded))
                     .monospacedDigit()
             }
@@ -455,8 +455,8 @@ struct ClockWidget: View {
 
     private func time(_ t: ClockText, size: CGFloat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
-            // Times are text, not counters: they roll as a whole when they change.
-            FluidTextTransition(t.main, enterOnMount: true)
+            // Each digit rolls on its own, so only the ones that changed move.
+            FluidDigits(t.main, enterOnMount: true)
                 .font(.system(size: size * scale, weight: .semibold, design: .rounded))
                 .monospacedDigit()
             if let ampm = t.ampm {
