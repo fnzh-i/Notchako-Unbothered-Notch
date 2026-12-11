@@ -44,7 +44,7 @@ struct ShelfView: View {
             HStack(spacing: 8) {
             ZStack {
                 if shelf.items.isEmpty {
-                    EmptyShelf(targeted: targeted).transition(.opacity)
+                    EmptyShelf(targeted: targeted, radius: model.concentricRadius()).transition(.opacity)
                 } else {
                     Group {
                         if model.isSnapshot {
@@ -59,7 +59,7 @@ struct ShelfView: View {
                     }
                     .overlay {
                         // Glow while you drag more in.
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: model.concentricRadius(), style: .continuous)
                             .stroke(.white.opacity(targeted ? 0.5 : 0), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
                             .allowsHitTesting(false)
                     }
@@ -75,9 +75,9 @@ struct ShelfView: View {
             }
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, NotchModel.edgeInset)
         .padding(.top, 4)
-        .padding(.bottom, 12)
+        .padding(.bottom, NotchModel.edgeInset)
         .onAppear { model.shelf.prune() }
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: shelf.items.isEmpty)
     }
@@ -99,6 +99,7 @@ struct ShelfView: View {
 
 private struct EmptyShelf: View {
     let targeted: Bool
+    let radius: CGFloat
 
     var body: some View {
         VStack(spacing: 6) {
@@ -112,11 +113,11 @@ private struct EmptyShelf: View {
         .foregroundStyle(.white.opacity(targeted ? 0.9 : 0.5))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .fill(.white.opacity(targeted ? 0.1 : 0.04))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .stroke(.white.opacity(targeted ? 0.5 : 0.18), style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
         )
     }
@@ -230,7 +231,8 @@ private struct AirDropZone: View {
     @State private var sent = 0
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        // Same curve as the notch corner it sits in, with an even gap all round.
+        let shape = RoundedRectangle(cornerRadius: model.concentricRadius(), style: .continuous)
         VStack(spacing: 6) {
             ZStack {
                 // Ripples spread out while you hold a file over it.

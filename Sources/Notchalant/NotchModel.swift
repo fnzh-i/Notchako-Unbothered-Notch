@@ -80,7 +80,7 @@ final class NotchModel {
         self.shelf = shelf ?? ShelfStore()
     }
 
-    static let shelfHeight: CGFloat = 122
+    static let shelfHeight: CGFloat = 124
 
     // MARK: Springs (tunable in Settings → Notch)
 
@@ -128,6 +128,15 @@ final class NotchModel {
     /// Small outward "ears" at the top corners that blend into the menu bar.
     var topRadius: CGFloat { state == .expanded ? 14 : 6 }
     var bottomRadius: CGFloat { state == .expanded ? prefs.cornerRadius : 12 }
+
+    /// Gap between the notch edge and boxes that sit in its bottom corners.
+    static let edgeInset: CGFloat = 14
+
+    /// Corner radius for a box sitting `inset` points inside the notch's
+    /// bottom corner, so both curves run parallel (Apple's concentric corners).
+    func concentricRadius(inset: CGFloat = NotchModel.edgeInset) -> CGFloat {
+        max(bottomRadius - inset, 8)
+    }
 
     /// Deepest point of the shades' nose-bridge arch, reached mid-animation.
     /// At rest the arch is fully flattened, so the edges are straight.

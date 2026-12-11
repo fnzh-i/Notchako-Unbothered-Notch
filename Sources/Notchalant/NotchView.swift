@@ -372,7 +372,7 @@ private struct MirrorView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.white.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: model.concentricRadius(), style: .continuous))
 
         }
         .padding(.horizontal, 14)
