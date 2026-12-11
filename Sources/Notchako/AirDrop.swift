@@ -5,7 +5,7 @@ import AppKit
 enum AirDrop {
     /// Where dropped images/links/text are saved before sending.
     static let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Notchalant/AirDrop", isDirectory: true)
+        .appendingPathComponent("Notchako/AirDrop", isDirectory: true)
 
     static var isAvailable: Bool { NSSharingService(named: .sendViaAirDrop) != nil }
 
@@ -13,7 +13,7 @@ enum AirDrop {
     static func send(_ urls: [URL]) {
         guard !urls.isEmpty, let service = NSSharingService(named: .sendViaAirDrop),
               service.canPerform(withItems: urls) else { NSSound.beep(); return }
-        // The AirDrop window needs Notchalant to be in front for a moment.
+        // The AirDrop window needs Notchako to be in front for a moment.
         NSApp.activate()
         service.perform(withItems: urls)
     }

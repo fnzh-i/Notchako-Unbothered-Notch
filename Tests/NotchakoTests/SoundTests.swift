@@ -1,6 +1,6 @@
 import AVFoundation
 import Testing
-@testable import Notchalant
+@testable import Notchako
 
 @MainActor @Suite(.serialized) struct SoundTests {
     @Test func popSoundsAreBuiltIntoTheApp() {

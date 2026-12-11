@@ -1,11 +1,11 @@
 import Foundation
 import Testing
-@testable import Notchalant
+@testable import Notchako
 
 @MainActor
 @Suite struct PreferencesTests {
     private func freshStore() -> UserDefaults {
-        let name = "notchalant.tests.\(UUID().uuidString)"
+        let name = "notchako.tests.\(UUID().uuidString)"
         let d = UserDefaults(suiteName: name)!
         d.removePersistentDomain(forName: name)
         return d

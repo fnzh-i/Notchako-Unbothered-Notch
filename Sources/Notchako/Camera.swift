@@ -57,7 +57,7 @@ final class CameraController {
 /// Does the slow AVFoundation work on its own queue so the UI never stutters.
 private final class CameraWorker: @unchecked Sendable {
     let session = AVCaptureSession()
-    private let queue = DispatchQueue(label: "notchalant.camera")
+    private let queue = DispatchQueue(label: "notchako.camera")
     private var configured = false
 
     func start(_ done: @escaping @Sendable (Bool) -> Void) {

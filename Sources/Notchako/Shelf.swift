@@ -56,7 +56,7 @@ struct ShelfItem: Identifiable, Equatable {
 /// Your files stay where they are (the shelf just remembers them, and follows
 /// them if you rename or move them). Things that aren't files yet, like an
 /// image dragged from a web page, and files sitting in temporary folders that
-/// macOS empties on restart, are saved into Notchalant's own shelf folder.
+/// macOS empties on restart, are saved into Notchako's own shelf folder.
 @Observable
 @MainActor
 final class ShelfStore {
@@ -67,8 +67,22 @@ final class ShelfStore {
     /// Where dropped images/text that aren't files yet are saved.
     let folder: URL
 
-    nonisolated static let defaultFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Notchalant/Shelf", isDirectory: true)
+    nonisolated static let supportFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    nonisolated static let defaultFolder = supportFolder.appendingPathComponent("Notchako/Shelf", isDirectory: true)
+
+    /// Notchako used to be called Notchalant: moves its old folder over once,
+    /// and points saved shelf items at the new place.
+    nonisolated static func moveLegacyFolder(store: UserDefaults, support: URL = supportFolder) {
+        let fm = FileManager.default
+        let old = support.appendingPathComponent("Notchalant", isDirectory: true)
+        let new = support.appendingPathComponent("Notchako", isDirectory: true)
+        guard fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path),
+              (try? fm.moveItem(at: old, to: new)) != nil,
+              let paths = store.stringArray(forKey: "shelfItems") else { return }
+        let prefix = old.path + "/"
+        store.set(paths.map { $0.hasPrefix(prefix) ? new.path + "/" + $0.dropFirst(prefix.count) : $0 },
+                  forKey: "shelfItems")
+    }
 
     /// Types the notch accepts when you drop something on it.
     static let dropTypes: [UTType] = [.fileURL, .image, .url, .plainText]
@@ -77,6 +91,7 @@ final class ShelfStore {
     @ObservationIgnored let keepsTemporaryFiles: Bool
 
     init(store: UserDefaults = .standard, folder: URL = ShelfStore.defaultFolder, keepsTemporaryFiles: Bool = true) {
+        if folder == Self.defaultFolder { Self.moveLegacyFolder(store: store) }
         self.store = store
         self.folder = folder
         self.keepsTemporaryFiles = keepsTemporaryFiles
@@ -120,7 +135,7 @@ final class ShelfStore {
     func remove(_ item: ShelfItem) {
         items.removeAll { $0 == item }
         thumbnails[item.url] = nil
-        // Only delete files Notchalant made itself, never your own files.
+        // Only delete files Notchako made itself, never your own files.
         if isOwned(item.url) { try? FileManager.default.removeItem(at: item.url) }
         save()
     }
@@ -163,7 +178,7 @@ final class ShelfStore {
         url.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/")
     }
 
-    /// Saved on this Mac only (Notchalant's settings file), right away.
+    /// Saved on this Mac only (Notchako's settings file), right away.
     private func save() {
         store.set(items.map(\.url.path), forKey: "shelfItems")
         store.set(items.map { $0.bookmark ?? Data() }, forKey: "shelfBookmarks")

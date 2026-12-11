@@ -19,7 +19,7 @@ final class AudioLevelTap: @unchecked Sendable {
         var lastSignal = Date.distantPast
     }
     private let shared = OSAllocatedUnfairLock(initialState: Shared())
-    private let queue = DispatchQueue(label: "notchalant.audiotap", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "notchako.audiotap", qos: .userInteractive)
 
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
@@ -77,7 +77,7 @@ final class AudioLevelTap: @unchecked Sendable {
         }
 
         var aggregate: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Notchalant Visualizer",
+            kAudioAggregateDeviceNameKey: "Notchako Visualizer",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,

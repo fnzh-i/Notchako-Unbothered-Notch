@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Notchalant
+@testable import Notchako
 
 @Suite struct MusicTests {
     private func line(_ json: String) -> Data { Data(json.utf8) }

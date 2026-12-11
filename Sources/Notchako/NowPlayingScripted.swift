@@ -1,7 +1,7 @@
 import AppKit
 import CoreServices
 
-/// A music app Notchalant can talk to with Apple Events (AppleScript), the
+/// A music app Notchako can talk to with Apple Events (AppleScript), the
 /// public, sandbox-friendly way. Used by the Mac App Store build.
 enum ScriptedPlayer: CaseIterable, Sendable {
     case music, spotify
@@ -163,14 +163,14 @@ struct ScriptedTrack: Equatable {
 /// Mac App Store source: follows Apple Music and Spotify. Each app posts a
 /// notification on every change, and a slow timer catches anything missed.
 /// Apps are only asked for anything while they are already running, so
-/// Notchalant never launches them by itself.
+/// Notchako never launches them by itself.
 @MainActor
 final class ScriptedNowPlaying: NowPlayingSource {
     let isAvailable = true
 
     var supportedApps: String {
         if !denied.isEmpty {
-            return "Allow Notchalant in System Settings → Privacy & Security → Automation to show your music."
+            return "Allow Notchako in System Settings → Privacy & Security → Automation to show your music."
         }
         return "Works with Apple Music and Spotify."
     }
@@ -271,7 +271,7 @@ final class ScriptedNowPlaying: NowPlayingSource {
         !NSRunningApplication.runningApplications(withBundleIdentifier: player.bundleID).isEmpty
     }
 
-    /// macOS asks once per app ("Notchalant wants to control Spotify"). The
+    /// macOS asks once per app ("Notchako wants to control Spotify"). The
     /// question is asked off the main thread so the notch never freezes.
     private func canAsk(_ player: ScriptedPlayer) -> Bool {
         let id = player.bundleID

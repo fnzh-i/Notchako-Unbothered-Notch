@@ -88,7 +88,7 @@ private struct GeneralPane: View {
                     .dimmed(!prefs.showCameraButton)
             }
             HStack(spacing: 8) {
-                PillButton("Quit Notchalant", symbol: "power", tint: .red) { NSApp.terminate(nil) }
+                PillButton("Quit Notchako", symbol: "power", tint: .red) { NSApp.terminate(nil) }
                 Spacer()
                 PillButton("Restore Defaults", symbol: "arrow.counterclockwise") {
                     withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { prefs.resetToDefaults() }
@@ -268,7 +268,7 @@ private struct AboutPane: View {
                     LinkText(AppInfo.email, url: URL(string: "mailto:\(AppInfo.email)")!)
                 }
                 Row("Source") {
-                    LinkText("github.com/fnzh-i/Notchalant", url: AppInfo.github)
+                    LinkText("github.com/fnzh-i/Notchako", url: AppInfo.github)
                 }
             }
             .padding(.top, 6)
@@ -279,7 +279,7 @@ private struct AboutPane: View {
     }
 }
 
-/// Local first: what Notchalant does (and doesn't do) with your stuff.
+/// Local first: what Notchako does (and doesn't do) with your stuff.
 private struct PrivacyCard: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {

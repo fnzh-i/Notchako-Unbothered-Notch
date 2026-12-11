@@ -1,6 +1,6 @@
 import SwiftUI
 import Testing
-@testable import Notchalant
+@testable import Notchako
 
 @Suite struct CornerTests {
     /// The notch's bottom corners must be the same curve as Apple's own

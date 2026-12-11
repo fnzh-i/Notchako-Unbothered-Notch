@@ -86,7 +86,7 @@ final class AdapterNowPlaying: NowPlayingSource {
         }
     }
 
-    /// Finds the adapter inside Notchalant.app, or in the project folder when
+    /// Finds the adapter inside Notchako.app, or in the project folder when
     /// running a development build.
     static let resources: (script: URL, framework: URL)? = {
         let fm = FileManager.default
@@ -110,7 +110,7 @@ final class AdapterNowPlaying: NowPlayingSource {
 /// Parses the stream off the main thread (artwork can be hundreds of KB).
 private final class StreamParser: @unchecked Sendable {
     var onUpdate: ((NowPlayingInfo?, Data?) -> Void)?
-    private let queue = DispatchQueue(label: "notchalant.nowplaying")
+    private let queue = DispatchQueue(label: "notchako.nowplaying")
     private var buffer = Data()
     private var state: [String: Any] = [:]
     private var lastArtwork: String?

@@ -9,7 +9,7 @@ struct LiquidWobble: Equatable {
     var bridge: Double = 0
 }
 
-/// The notch shaped like the shades in the Notchalant logo: a flat top that
+/// The notch shaped like the shades in the Notchako logo: a flat top that
 /// flows out of the screen edge, big rounded "lens" corners, and a smooth
 /// nose-bridge arch in the middle of the bottom edge.
 /// Every measurement is animatable, so the shape morphs smoothly between states.

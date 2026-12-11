@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 import Testing
-@testable import Notchalant
+@testable import Notchako
 
 /// The Mac App Store build's music source (Apple Music and Spotify via Apple Events).
 @Suite struct AppStoreMusicTests {

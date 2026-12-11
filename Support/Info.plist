@@ -5,9 +5,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Notchalant</string>
+	<string>Notchako: Unbothered Notch</string>
 	<key>CFBundleExecutable</key>
-	<string>Notchalant</string>
+	<string>Notchako</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
@@ -15,7 +15,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Notchalant</string>
+	<string>Notchako</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -31,15 +31,15 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Notchalant shows the song playing in Apple Music or Spotify and lets you play, pause and skip from the notch. Nothing else is read or sent anywhere.</string>
+	<string>Notchako shows the song playing in Apple Music or Spotify and lets you play, pause and skip from the notch. Nothing else is read or sent anywhere.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Notchalant listens to your Mac's sound so the music bars bounce to the beat. Nothing is recorded or saved.</string>
+	<string>Notchako listens to your Mac's sound so the music bars bounce to the beat. Nothing is recorded or saved.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Notchalant shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
+	<string>Notchako shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>Notchalant shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
+	<string>Notchako shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Notchalant uses your camera only to show a live mirror in the notch. Nothing is recorded or saved.</string>
+	<string>Notchako uses your camera only to show a live mirror in the notch. Nothing is recorded or saved.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Evert Matthew Matias</string>
 </dict>
