@@ -179,28 +179,3 @@ import Testing
         #expect(ShelfScroll(offset: 0, content: 300, visible: 400).clamped(100) == 0)
     }
 }
-
-/// Notchalant → Notchako rename: the old shelf folder and saved items carry over.
-@Suite struct ShelfRenameTests {
-    @Test func movesOldFolderAndRewritesSavedPaths() throws {
-        let fm = FileManager.default
-        let support = fm.temporaryDirectory.appendingPathComponent("rename-\(UUID().uuidString)")
-        let oldShelf = support.appendingPathComponent("Notchalant/Shelf")
-        try fm.createDirectory(at: oldShelf, withIntermediateDirectories: true)
-        try Data("hi".utf8).write(to: oldShelf.appendingPathComponent("note.txt"))
-        let store = UserDefaults(suiteName: "notchako.tests.rename.\(UUID().uuidString)")!
-        store.set([oldShelf.appendingPathComponent("note.txt").path, "/Users/me/Desktop/mine.png"], forKey: "shelfItems")
-
-        ShelfStore.moveLegacyFolder(store: store, support: support)
-
-        let newFile = support.appendingPathComponent("Notchako/Shelf/note.txt")
-        #expect(fm.fileExists(atPath: newFile.path))
-        #expect(!fm.fileExists(atPath: support.appendingPathComponent("Notchalant").path))
-        #expect(store.stringArray(forKey: "shelfItems") == [newFile.path, "/Users/me/Desktop/mine.png"])
-
-        // Running again changes nothing.
-        ShelfStore.moveLegacyFolder(store: store, support: support)
-        #expect(fm.fileExists(atPath: newFile.path))
-        try? fm.removeItem(at: support)
-    }
-}

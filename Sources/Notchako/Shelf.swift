@@ -70,20 +70,6 @@ final class ShelfStore {
     nonisolated static let supportFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     nonisolated static let defaultFolder = supportFolder.appendingPathComponent("Notchako/Shelf", isDirectory: true)
 
-    /// Notchako used to be called Notchalant: moves its old folder over once,
-    /// and points saved shelf items at the new place.
-    nonisolated static func moveLegacyFolder(store: UserDefaults, support: URL = supportFolder) {
-        let fm = FileManager.default
-        let old = support.appendingPathComponent("Notchalant", isDirectory: true)
-        let new = support.appendingPathComponent("Notchako", isDirectory: true)
-        guard fm.fileExists(atPath: old.path), !fm.fileExists(atPath: new.path),
-              (try? fm.moveItem(at: old, to: new)) != nil,
-              let paths = store.stringArray(forKey: "shelfItems") else { return }
-        let prefix = old.path + "/"
-        store.set(paths.map { $0.hasPrefix(prefix) ? new.path + "/" + $0.dropFirst(prefix.count) : $0 },
-                  forKey: "shelfItems")
-    }
-
     /// Types the notch accepts when you drop something on it.
     static let dropTypes: [UTType] = [.fileURL, .image, .url, .plainText]
 
@@ -91,7 +77,6 @@ final class ShelfStore {
     @ObservationIgnored let keepsTemporaryFiles: Bool
 
     init(store: UserDefaults = .standard, folder: URL = ShelfStore.defaultFolder, keepsTemporaryFiles: Bool = true) {
-        if folder == Self.defaultFolder { Self.moveLegacyFolder(store: store) }
         self.store = store
         self.folder = folder
         self.keepsTemporaryFiles = keepsTemporaryFiles
