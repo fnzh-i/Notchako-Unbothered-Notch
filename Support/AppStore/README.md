@@ -44,7 +44,7 @@ To check them, run `security find-identity -v`. You should see both names.
 ### 3. Register the bundle ID (once)
 Go to <https://developer.apple.com/account/resources/identifiers> and choose **+ → App IDs →
 App**.
-- **Bundle ID (explicit):** `io.github.fnzh-i.Notchalant`. This must match `Support/Info.plist`
+- **Bundle ID (explicit):** `dev.fnsh.notchako`. This must match `Support/Info.plist`
   and can never change after the app is created.
 - No extra capabilities are needed.
 
@@ -58,7 +58,7 @@ Go to <https://appstoreconnect.apple.com> and choose **Apps → + → New App**.
 - **Platform:** macOS
 - **Name:** Notchako: Unbothered Notch
 - **Primary language:** English (U.S.)
-- **Bundle ID:** `io.github.fnzh-i.Notchalant`
+- **Bundle ID:** `dev.fnsh.notchako`
 - **SKU:** `notchako-mac`
 - **User access:** Full access
 
@@ -123,8 +123,7 @@ Notchako: Unbothered Notch
 Your notch, effortlessly cool
 ```
 (The app was renamed from "Notchalant" to Notchako because another Mac notch app already uses that
-name. The bundle ID stays `io.github.fnzh-i.Notchalant`: customers never see it, and it is already
-registered with Apple.)
+name. The bundle ID moved to `dev.fnsh.notchako` too.)
 
 **Promotional text** (170 max)
 ```
