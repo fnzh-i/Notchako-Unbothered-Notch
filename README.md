@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="Support/AppIcon-512.png" width="160" alt="Notchalant logo">
+  <img src="Support/AppIcon-512.png" width="160" alt="Notchako: Unbothered Notch logo">
 </p>
 
-<h1 align="center">Notchalant</h1>
+<h1 align="center">Notchako: Unbothered Notch</h1>
 
 > Your notch, but effortlessly cool.
 
-**Notchalant** turns the notch on your MacBook into something useful, without slowing your Mac down.
+**Notchako** turns the notch on your MacBook into something useful, without slowing your Mac down.
 
 Hover over the notch and it flows open: mid-motion it takes the shape of the shades from the logo (rounded lenses and a nose-bridge arch), then settles into a clean, straight-edged panel. It flows back into the notch the same way when you leave. Plug in your charger and a battery indicator slides out from the sides. Check yourself in the built-in camera mirror. Numbers roll into place like an odometer, and text rises through a soft fade.
 
-## Why Notchalant?
+## Why Notchako?
 
 - **Lightweight:** built in native Swift and SwiftUI, with no Electron or web views. It uses about 20 MB of memory and 0% CPU when idle (about 2% while the music bars are moving).
 - **Fluid motion:** one shades-shaped outline that morphs between states with a soft squash and stretch. Separate springs for opening and closing, plus staggered content fades.
@@ -53,7 +53,7 @@ Drag anything onto the notch (files, folders, images from a web page, links or t
 - **AirDrop:** drop anything on the AirDrop box at the right of the shelf and the AirDrop window opens, ready to send. Click the box to AirDrop everything on the shelf at once
 - Open it any time with the tray button next to Home
 
-Files you drop stay where they are; the shelf only remembers them, and removing one never deletes your file. Images, links and text that aren't files yet are saved in `~/Library/Application Support/Notchalant/Shelf` and deleted when you remove them.
+Files you drop stay where they are; the shelf only remembers them, and removing one never deletes your file. Images, links and text that aren't files yet are saved in `~/Library/Application Support/Notchako/Shelf` and deleted when you remove them.
 
 ### Music player
 
@@ -62,7 +62,7 @@ Works with any app that shows up in macOS "Now Playing": Spotify, Apple Music, Y
 - Album art (with the source app's icon), song title and artist
 - Progress bar with elapsed and remaining time (drag it to jump around)
 - Shuffle, previous, play/pause, next and repeat (off → all → one song)
-- Bars that bounce to the beat. Notchalant listens to your Mac's sound output and splits it into bass, low-mids, mids and highs. The first time, macOS asks for permission to record system audio. If you say no, the bars use a gentle built-in animation instead.
+- Bars that bounce to the beat. Notchako listens to your Mac's sound output and splits it into bass, low-mids, mids and highs. The first time, macOS asks for permission to record system audio. If you say no, the bars use a gentle built-in animation instead.
 - The player takes its colour from the album art
 
 ### Sounds
@@ -81,7 +81,7 @@ Small "peek" alerts slide out of the notch when:
 
 Click the gear in the open notch and the settings pour out of the notch itself, in the same style. Click the gear again, or anywhere outside, to pour them back in.
 
-- **General:** open at login, haptic feedback (a little tap when the notch opens and when Notchalant starts; you feel it on a Force Touch trackpad), Quit Notchalant, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
+- **General:** open at login, haptic feedback (a little tap when the notch opens and when Notchako starts; you feel it on a Force Touch trackpad), Quit Notchako, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
 - **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
 - **Music:** show now playing, show the wings while closed, bars (Live audio or Animated), colour from album art, app icon
 - **Sounds:** on/off, volume, bubble size, pop on hover, pop on click, with Try it buttons
@@ -92,7 +92,7 @@ All settings save automatically.
 
 ### Privacy
 
-**Local first.** Everything Notchalant keeps (your shelf, notes, widget layouts and settings) is stored on your Mac only. There are no accounts, no analytics and no tracking, and Notchalant never collects or sends any of your data.
+**Local first.** Everything Notchako keeps (your shelf, notes, widget layouts and settings) is stored on your Mac only. There are no accounts, no analytics and no tracking, and Notchako never collects or sends any of your data.
 
 The camera only runs while a mirror is showing the live preview, and stops the moment you turn it off or the notch closes. Video is shown on screen only: nothing is recorded, saved or sent anywhere.
 
@@ -112,19 +112,19 @@ Macs without a notch (or external displays) get a drawn notch at the top centre 
 ### As a real Mac app (recommended)
 
 ```bash
-git clone https://github.com/fnzh-i/Notchalant.git
-cd Notchalant
+git clone https://github.com/fnzh-i/Notchako.git
+cd Notchako
 ./scripts/bundle.sh
-open build/Notchalant.app
+open build/Notchako.app
 ```
 
-You can drag `build/Notchalant.app` into your Applications folder. The first time you open the mirror, macOS asks for camera permission. The first time music plays, it asks for permission to record system audio (used only for the bouncing bars).
+You can drag `build/Notchako.app` into your Applications folder. The first time you open the mirror, macOS asks for camera permission. The first time music plays, it asks for permission to record system audio (used only for the bouncing bars).
 
 ### Mac App Store version
 
 ```bash
 ./scripts/appstore.sh
-open build/AppStore/Notchalant.app
+open build/AppStore/Notchako.app
 ```
 
 This builds the sandboxed version for the Mac App Store. It runs on Apple silicon and Intel and uses only public Apple APIs, so music comes from Apple Music and Spotify instead of every app. Run it without settings to get a test build for your own Mac. With your Apple Developer signing details, it also makes the `.pkg` to upload. See [Support/AppStore/README.md](Support/AppStore/README.md) for the full guide and the ready-to-paste App Store listing.
@@ -133,25 +133,25 @@ This builds the sandboxed version for the Mac App Store. It runs on Apple silico
 
 ```bash
 swift build -c release
-.build/release/Notchalant &
+.build/release/Notchako &
 ```
 
-When run this way, macOS asks for camera permission on behalf of your terminal app instead of Notchalant. For the music player, run `./scripts/build-adapter.sh` once first.
+When run this way, macOS asks for camera permission on behalf of your terminal app instead of Notchako. For the music player, run `./scripts/build-adapter.sh` once first.
 
-To stop it, open Settings in the notch and click Quit Notchalant, or run:
+To stop it, open Settings in the notch and click Quit Notchako, or run:
 
 ```bash
-pkill Notchalant
+pkill Notchako
 ```
 
 ## Developer tools
 
 ```bash
 # Interactive demo of every animation, with replay buttons
-.build/release/Notchalant --motion-lab
+.build/release/Notchako --motion-lab
 
 # Render frozen animation frames as PNG files
-.build/release/Notchalant --snapshot ./frames
+.build/release/Notchako --snapshot ./frames
 ```
 
 ## Tests
@@ -163,14 +163,14 @@ swift test
 > **iCloud note:** if the project sits in an iCloud-synced folder (like `~/Documents`), code signing of the test bundle can fail because iCloud adds hidden file tags. Build the tests outside iCloud instead:
 >
 > ```bash
-> swift test --scratch-path ~/Library/Caches/Notchalant-build
+> swift test --scratch-path ~/Library/Caches/Notchako-build
 > ```
 
 ## Project structure
 
 ```
 Sources/
-├── Notchalant/            The app
+├── Notchako/            The app
 │   ├── main.swift             App startup (no Dock icon)
 │   ├── NotchPanel.swift       Transparent window over the notch + hover detection
 │   ├── LiquidNotch.swift      The shades-shaped notch and its squash-and-stretch
@@ -215,19 +215,19 @@ Support/
 Vendor/
 └── mediaremote-adapter/   Now Playing helper (BSD-3 licence, see below)
 scripts/
-├── bundle.sh              Builds Notchalant.app (GitHub version)
+├── bundle.sh              Builds Notchako.app (GitHub version)
 ├── appstore.sh            Builds, signs and packages the Mac App Store version
 ├── appstore-screenshots.swift  Makes 2880×1800 App Store screenshots
 ├── build-adapter.sh       Builds the Now Playing helper framework
 └── make-icon.swift        Regenerates the icon files from Logo.png
 Tests/
 ├── FluidMotionTests/      Number accuracy, carries and easing tests
-└── NotchalantTests/       Settings, notch sizing, battery alert, music and shelf tests
+└── NotchakoTests/       Settings, notch sizing, battery alert, music and shelf tests
 ```
 
 ## Tuning the feel
 
-Most of the feel can be changed in **Settings → Notch**. The default values live in `Sources/Notchalant/Preferences.swift` (`enum Defaults`), and the springs are built in `NotchModel.swift`.
+Most of the feel can be changed in **Settings → Notch**. The default values live in `Sources/Notchako/Preferences.swift` (`enum Defaults`), and the springs are built in `NotchModel.swift`.
 
 Text and number timing is in `FluidMotionConfig.notch` at the top of `NotchView.swift`.
 
@@ -263,4 +263,4 @@ The Notes widget is styled after **Notako**, a smart action tracker for iPhone a
 
 [MIT](LICENSE)
 
-Notchalant includes [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) by Jonas van den Berg, under the BSD 3-Clause licence (see `Vendor/mediaremote-adapter/LICENSE`). It's what lets Notchalant see what's playing on macOS 15.4 and later.
+Notchako includes [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) by Jonas van den Berg, under the BSD 3-Clause licence (see `Vendor/mediaremote-adapter/LICENSE`). It's what lets Notchako see what's playing on macOS 15.4 and later.

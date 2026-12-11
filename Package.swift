@@ -12,7 +12,7 @@ let popPress = support.appendingPathComponent("Sounds/pop-press.wav").path
 let tako = support.appendingPathComponent("Notako/tako-peeking.svg").path
 
 let package = Package(
-    name: "Notchalant",
+    name: "Notchako",
     platforms: [.macOS(.v15)],
     products: [
         // Reusable motion system: can be dropped into any SwiftUI app.
@@ -21,7 +21,7 @@ let package = Package(
     targets: [
         .target(name: "FluidMotion"),
         .executableTarget(
-            name: "Notchalant",
+            name: "Notchako",
             dependencies: ["FluidMotion"],
             swiftSettings: [.unsafeFlags(["-Osize"], .when(configuration: .release))],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
@@ -36,7 +36,7 @@ let package = Package(
                                            "-Xlinker", "__tako", "-Xlinker", tako])]
         ),
         .testTarget(name: "FluidMotionTests", dependencies: ["FluidMotion"]),
-        .testTarget(name: "NotchalantTests", dependencies: ["Notchalant"]),
+        .testTarget(name: "NotchakoTests", dependencies: ["Notchako"]),
     ],
     swiftLanguageModes: [.v5]
 )

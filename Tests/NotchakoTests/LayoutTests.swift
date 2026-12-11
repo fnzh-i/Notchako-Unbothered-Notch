@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Notchalant
+@testable import Notchako
 
 @MainActor
 @Suite struct LayoutTests {

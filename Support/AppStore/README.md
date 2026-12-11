@@ -1,4 +1,4 @@
-# Publishing Notchalant on the Mac App Store
+# Publishing Notchako on the Mac App Store
 
 Everything here is for the **Mac App Store version**. The GitHub version
 (`scripts/bundle.sh`) is unchanged.
@@ -8,7 +8,7 @@ Everything here is for the **Mac App Store version**. The GitHub version
 | | GitHub version | Mac App Store version |
 | --- | --- | --- |
 | Build | `scripts/bundle.sh` | `scripts/appstore.sh` |
-| App Sandbox | Off | On (`Notchalant.entitlements`) |
+| App Sandbox | Off | On (`Notchako.entitlements`) |
 | Now Playing | Any app, including browsers (MediaRemote helper) | Apple Music and Spotify (Apple Events, public API) |
 | Privacy manifest | — | `PrivacyInfo.xcprivacy` |
 | Chips | Apple silicon | Apple silicon + Intel |
@@ -19,7 +19,7 @@ versions, because they use the public system audio tap.
 
 ## Files
 
-- `Notchalant.entitlements`: what the sandboxed app may use, with a reason for each.
+- `Notchako.entitlements`: what the sandboxed app may use, with a reason for each.
 - `PrivacyInfo.xcprivacy`: Apple's privacy manifest (no tracking, no data collected).
 - `../Info.plist`: shared by both versions. It holds the version, the category, the export
   compliance answer and the permission messages.
@@ -56,10 +56,10 @@ Connect**. Pick the App ID and your Apple Distribution certificate, then downloa
 ### 5. Create the app in App Store Connect (once)
 Go to <https://appstoreconnect.apple.com> and choose **Apps → + → New App**.
 - **Platform:** macOS
-- **Name:** Notchalant
+- **Name:** Notchako: Unbothered Notch
 - **Primary language:** English (U.S.)
 - **Bundle ID:** `io.github.fnzh-i.Notchalant`
-- **SKU:** `notchalant-mac`
+- **SKU:** `notchako-mac`
 - **User access:** Full access
 
 ### 6. Build and upload
@@ -67,13 +67,35 @@ Go to <https://appstoreconnect.apple.com> and choose **Apps → + → New App**.
 TEAM_ID=ABCDE12345 \
 APP_IDENTITY="Apple Distribution: Your Name (ABCDE12345)" \
 INSTALLER_IDENTITY="3rd Party Mac Developer Installer: Your Name (ABCDE12345)" \
-PROFILE=~/Downloads/Notchalant_Mac_App_Store.provisionprofile \
+PROFILE=~/Downloads/Notchako_Mac_App_Store.provisionprofile \
 scripts/appstore.sh
 ```
 Then open Apple's free **Transporter** app (Mac App Store), sign in, and drag in
-`build/AppStore/Notchalant.pkg`. Wait for the "processing" email (about 10 to 30 minutes).
+`build/AppStore/Notchako.pkg`. Wait for the "processing" email (about 10 to 30 minutes).
 
-For every new upload, raise `CFBundleVersion` in `Support/Info.plist` (1 → 2 → 3…).
+#### Faster: one command for every release
+1. In App Store Connect, go to **Users and Access → Integrations → App Store Connect API**
+   and choose **+**. Give the key the **App Manager** role, then download `AuthKey_XXXXXXXXXX.p8`
+   (you can only download it once).
+2. Move it to `~/.appstoreconnect/private_keys/`, outside the repo.
+3. Create `~/.appstoreconnect/notchako.env`:
+   ```bash
+   TEAM_ID=ABCDE12345
+   APP_IDENTITY="Apple Distribution: Your Name (ABCDE12345)"
+   INSTALLER_IDENTITY="3rd Party Mac Developer Installer: Your Name (ABCDE12345)"
+   PROFILE="$HOME/.appstoreconnect/Notchako_Mac_App_Store.provisionprofile"
+   API_KEY=XXXXXXXXXX
+   API_ISSUER=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
+   ```
+4. From now on, every release is:
+   ```bash
+   scripts/appstore.sh --upload
+   ```
+   It raises the build number, builds, signs, checks the package with Apple, uploads it, and
+   waits until processing is done. There's no Transporter and no waiting for the email. Commit
+   `Support/Info.plist` afterwards so the new build number is saved.
+
+Done by hand instead, for every new upload, raise `CFBundleVersion` in `Support/Info.plist` (1 → 2 → 3…).
 For a new public version, also raise `CFBundleShortVersionString` (1.0.0 → 1.1.0).
 
 ### 7. Screenshots
@@ -93,13 +115,16 @@ Use the text below. Then go to **App Review → Add for Review → Submit**.
 
 **Name** (30 max)
 ```
-Notchalant
+Notchako: Unbothered Notch
 ```
 
 **Subtitle** (30 max)
 ```
 Your notch, effortlessly cool
 ```
+(The app was renamed from "Notchalant" to Notchako because another Mac notch app already uses that
+name. The bundle ID stays `io.github.fnzh-i.Notchalant`: customers never see it, and it is already
+registered with Apple.)
 
 **Promotional text** (170 max)
 ```
@@ -108,7 +133,7 @@ Widgets, music, a file shelf and AirDrop, right in your Mac's notch. Fluid, cust
 
 **Description**
 ```
-Notchalant turns the notch on your MacBook into a fluid, customizable home for the things you use all day. Hover over the notch and it opens. Move away and it melts back into the hardware.
+Notchako turns the notch on your MacBook into a fluid, customizable home for the things you use all day. Hover over the notch and it opens. Move away and it melts back into the hardware.
 
 WIDGETS YOU ARRANGE
 • Clock, now playing, calendar, notes and app shortcuts
@@ -148,7 +173,7 @@ FEATHERWEIGHT
 • Native Swift, no web views
 • Uses very little memory, and almost no CPU when idle
 
-Works on Macs with a notch. On other displays, Notchalant appears at the top center of the screen.
+Works on Macs with a notch. On other displays, Notchako appears at the top center of the screen.
 ```
 
 **Keywords** (100 max, no spaces after commas)
@@ -157,9 +182,9 @@ notch,menu bar,widgets,music,now playing,shelf,airdrop,calendar,clock,mirror,isl
 ```
 
 **URLs**
-- **Support URL:** `https://notchalant-website.vercel.app/support`
-- **Marketing URL:** `https://notchalant-website.vercel.app`
-- **Privacy Policy URL:** `https://notchalant-website.vercel.app/privacy`
+- **Support URL:** `https://notchako-website.vercel.app/support`
+- **Marketing URL:** `https://notchako-website.vercel.app`
+- **Privacy Policy URL:** `https://notchako-website.vercel.app/privacy`
 
 **Category:** Primary **Utilities**, secondary **Productivity**
 
@@ -180,12 +205,12 @@ Store Connect won't ask.
 
 **App Review notes**
 ```
-Notchalant is a menu-bar-style utility that lives in the MacBook notch (no Dock icon). To use it, move the pointer to the notch at the top center of the screen and it opens. On displays without a notch it appears at the top center of the main screen. Settings and "Quit Notchalant" are under the gear icon in the open notch.
+Notchako is a menu-bar-style utility that lives in the MacBook notch (no Dock icon). To use it, move the pointer to the notch at the top center of the screen and it opens. On displays without a notch it appears at the top center of the main screen. Settings and "Quit Notchako" are under the gear icon in the open notch.
 
 Permissions, each only requested when the user uses that feature:
 • Camera: the Mirror button shows a live preview in the notch. Nothing is recorded or saved.
 • Calendars: the optional Calendar widget shows upcoming events.
-• Apple Events (com.apple.Music, com.spotify.client): shows the current song and lets the user play/pause, skip, seek, shuffle and repeat from the notch. We use a temporary exception for Spotify because it does not publish scripting access groups. Notchalant only sends events to these apps while they are already running and never launches them.
+• Apple Events (com.apple.Music, com.spotify.client): shows the current song and lets the user play/pause, skip, seek, shuffle and repeat from the notch. We use a temporary exception for Spotify because it does not publish scripting access groups. Notchako only sends events to these apps while they are already running and never launches them.
 • Audio capture: the optional "Live audio" mode makes the music bars follow the beat. Audio is analysed in memory and never recorded or saved.
 • Network (client): only used to download Spotify album artwork for the song currently playing.
 

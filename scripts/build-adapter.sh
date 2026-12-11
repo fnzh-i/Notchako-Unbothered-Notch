@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds MediaRemoteAdapter.framework from Vendor/mediaremote-adapter.
-# This lets Notchalant read "Now Playing" from any app (Spotify, Music,
+# This lets Notchako read "Now Playing" from any app (Spotify, Music,
 # browsers…) on macOS 15.4+, via Apple's own /usr/bin/perl.
 set -euo pipefail
 cd "$(dirname "$0")/.."

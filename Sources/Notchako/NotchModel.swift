@@ -281,7 +281,7 @@ final class NotchModel {
         scheduleCollapse(after: prefs.closeDelay)
     }
 
-    /// A little "I'm here" tap when Notchalant starts (after a restart or when
+    /// A little "I'm here" tap when Notchako starts (after a restart or when
     /// you open it): a soft tick, then a firmer one. Mac haptics only play
     /// through a Force Touch trackpad while a finger is resting on it.
     func launchHaptic() {
