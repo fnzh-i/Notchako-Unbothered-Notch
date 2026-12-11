@@ -92,6 +92,7 @@ struct ShelfView: View {
             }
         }
         .padding(.horizontal, 4)
+        .padding(.vertical, 3)       // room for the hover grow
         .animation(.spring(response: 0.4, dampingFraction: 0.68), value: model.shelf.items)
     }
 }
@@ -165,7 +166,7 @@ private struct ShelfTile: View {
                         .overlay(Circle().stroke(.white.opacity(0.15), lineWidth: 0.5))
                 }
                 .buttonStyle(.plain)
-                .offset(x: 2, y: -2)
+                .padding(4)          // inside the tile, so the shelf edge never cuts it off
                 .help("Remove from shelf")
                 .transition(.scale(scale: 0.4).combined(with: .opacity))
             }
