@@ -8,9 +8,9 @@ enum AppInfo {
     static let shortName = "Notchako"
     static let creator = "Evert Matthew Matias"
     static let email = "fanshi.dev@gmail.com"
-    static let github = URL(string: "https://github.com/fnzh-i/Notchako")!
+    static let github = URL(string: "https://github.com/fnzh-i/Notchako-Unbothered-Notch")!
     /// The free GitHub version, which can also show music playing in browsers.
-    static let githubDownload = URL(string: "https://github.com/fnzh-i/Notchako/releases/latest")!
+    static let githubDownload = URL(string: "https://github.com/fnzh-i/Notchako-Unbothered-Notch/releases/latest")!
 
     /// The logo, built into the app binary itself so it shows up whether the
     /// app runs as Notchako.app or straight from the terminal.

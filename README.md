@@ -112,8 +112,8 @@ Macs without a notch (or external displays) get a drawn notch at the top centre 
 ### As a real Mac app (recommended)
 
 ```bash
-git clone https://github.com/fnzh-i/Notchako.git
-cd Notchako
+git clone https://github.com/fnzh-i/Notchako-Unbothered-Notch.git
+cd Notchako-Unbothered-Notch
 ./scripts/bundle.sh
 open build/Notchako.app
 ```

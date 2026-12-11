@@ -268,7 +268,7 @@ private struct AboutPane: View {
                     LinkText(AppInfo.email, url: URL(string: "mailto:\(AppInfo.email)")!)
                 }
                 Row("Source") {
-                    LinkText("github.com/fnzh-i/Notchako", url: AppInfo.github)
+                    LinkText("github.com/fnzh-i/Notchako-Unbothered-Notch", url: AppInfo.github)
                 }
             }
             .padding(.top, 6)
