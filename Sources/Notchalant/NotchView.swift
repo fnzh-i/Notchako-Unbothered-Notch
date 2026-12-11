@@ -67,7 +67,13 @@ struct NotchView: View {
     @ViewBuilder private var content: some View {
         switch model.state {
         case .collapsed:
-            Color.clear
+            if model.musicActive {
+                MusicActivityView(model: model)
+                    .frame(height: model.notchSize.height)
+                    .transition(.notchContent)
+            } else {
+                Color.clear
+            }
         case .peek:
             PeekView(kind: model.peekKind, battery: model.battery)
                 .frame(height: model.notchSize.height)
@@ -149,33 +155,42 @@ private struct HomeView: View {
             .padding(.horizontal, 16)
             .frame(height: model.notchSize.height)
 
-            // Body: the clock gets the space to itself.
-            HStack {
-                // TimelineView only ticks while this view exists (i.e. expanded),
-                // so the clock costs nothing when the notch is closed.
-                TimelineView(.everyMinute) { ctx in
-                    VStack(alignment: .leading, spacing: 2) {
-                        // Times and dates are text, not counters: they roll as a
-                        // whole when the minute changes, never count up from 0.
-                        FluidTextTransition(ctx.date.formatted(.dateTime.hour().minute()), enterOnMount: true)
-                            .font(.system(size: 34, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                        FluidText(ctx.date.formatted(.dateTime.weekday(.wide).month().day()), mode: .word)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
+            // Body: the music player when something plays, otherwise the clock.
+            HStack(spacing: 14) {
+                if model.showsPlayer {
+                    MusicPlayerView(model: model, artSize: min(model.size.height - model.notchSize.height - 30, 96))
+                        .transition(.notchContent)
+                } else {
+                    clock.transition(.notchContent)
+                    Spacer()
                 }
-                Spacer()
                 if model.prefs.showCameraButton && model.prefs.mirrorStyle == .tiny {
                     TinyMirror(model: model, size: min(model.prefs.expandedHeight - 18, 124))
                 }
             }
-            .padding(.leading, 26)
+            .padding(.leading, model.showsPlayer ? 18 : 26)
             .padding(.trailing, 14)
             .padding(.bottom, 4)
             .frame(maxHeight: .infinity)
         }
         .foregroundStyle(.white)
+    }
+
+    private var clock: some View {
+        // TimelineView only ticks while this view exists (i.e. expanded),
+        // so the clock costs nothing when the notch is closed.
+        TimelineView(.everyMinute) { ctx in
+            VStack(alignment: .leading, spacing: 2) {
+                // Times and dates are text, not counters: they roll as a
+                // whole when the minute changes, never count up from 0.
+                FluidTextTransition(ctx.date.formatted(.dateTime.hour().minute()), enterOnMount: true)
+                    .font(.system(size: 34, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                FluidText(ctx.date.formatted(.dateTime.weekday(.wide).month().day()), mode: .word)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 }
 

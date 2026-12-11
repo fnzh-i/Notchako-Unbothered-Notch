@@ -95,7 +95,7 @@ final class NotchPanelController {
     private func hotRect() -> NSRect {
         let s: CGSize = model.state == .expanded
             ? CGSize(width: model.size.width + 2 * model.topRadius, height: model.size.height)
-            : CGSize(width: model.notchSize.width + 24, height: model.notchSize.height + 6)
+            : CGSize(width: model.size.width + 24, height: model.notchSize.height + 6)
         return NSRect(x: centerX - s.width / 2, y: topY - s.height, width: s.width, height: s.height + 2)
     }
 

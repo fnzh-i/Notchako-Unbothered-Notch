@@ -34,6 +34,13 @@ enum DevTools {
 
     // MARK: Snapshots
 
+    private static func demoArtwork() -> NSImage {
+        NSImage(size: NSSize(width: 200, height: 200), flipped: false) { r in
+            NSGradient(colors: [.systemOrange, .systemPink, .systemPurple])?.draw(in: r, angle: 45)
+            return true
+        }
+    }
+
     private static func save(_ view: some View, _ name: String, to dir: URL) {
         let r = ImageRenderer(content: view)
         r.scale = 2
@@ -88,6 +95,21 @@ enum DevTools {
             home.prefs.mirrorShape = shape
             save(NotchView(model: home).frame(width: 760, height: 200).background(Color(white: 0.3)), "home_mirror_\(shape.rawValue)", to: dir)
         }
+
+        // Music: player on the home page, and the "wings" while closed.
+        let music = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.music")!))
+        music.startMusicPreview(NowPlayingInfo(
+            title: "Midnight Drive", artist: "The Notchalants", album: "Demo", bundleID: "com.apple.Music",
+            appBundleID: "com.apple.Music", playing: true, rate: 1, duration: 214, elapsed: 83, timestamp: .now,
+            shuffleMode: 3, repeatMode: 2, supportedCommands: [6, 7]),
+            artwork: Self.demoArtwork())
+        music.state = .expanded
+        save(NotchView(model: music).frame(width: 760, height: 200).background(Color(white: 0.3)), "music_player", to: dir)
+        music.prefs.showCameraButton = false
+        save(NotchView(model: music).frame(width: 760, height: 200).background(Color(white: 0.3)), "music_player_no_mirror", to: dir)
+        music.state = .collapsed
+        save(NotchView(model: music).frame(width: 760, height: 60).background(Color(white: 0.3)), "music_activity", to: dir)
+        music.prefs.resetToDefaults()
 
         // Every settings tab, exactly as it renders inside the notch.
         let model = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot")!))

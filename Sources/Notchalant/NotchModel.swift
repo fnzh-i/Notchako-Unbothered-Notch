@@ -10,7 +10,7 @@ enum NotchState: Equatable {
 enum ExpandedPage: Equatable { case home, mirror, settings }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case general = "General", notch = "Notch", alerts = "Alerts", about = "About"
+    case general = "General", notch = "Notch", music = "Music", alerts = "Alerts", about = "About"
     var id: Self { self }
 
     /// Height of each tab's content, so the liquid resizes to fit.
@@ -18,6 +18,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: 352
         case .notch, .alerts: 292
+        case .music: 272
         case .about: 292
         }
     }
@@ -38,6 +39,8 @@ enum Motion {
 final class NotchModel {
     let prefs: Preferences
     let camera = CameraController()
+    let nowPlaying = NowPlayingController()
+    @ObservationIgnored let audioTap = AudioLevelTap()
 
     var state: NotchState = .collapsed
     var page: ExpandedPage = .home
@@ -53,6 +56,12 @@ final class NotchModel {
     var peekKind: PeekKind = .charging
     var notchSize = CGSize(width: 185, height: 32)
     var battery: BatteryInfo?
+
+    /// The home page shows the music player instead of the clock.
+    private(set) var showsPlayer = false
+    /// The closed notch grows small "wings": album art left, bars right.
+    private(set) var musicActive = false
+    @ObservationIgnored private var visibleBars = 0
 
     @ObservationIgnored private var peekUntil: Date?
     @ObservationIgnored private var openWork: DispatchWorkItem?
@@ -82,6 +91,9 @@ final class NotchModel {
     var size: CGSize {
         switch state {
         case .collapsed:
+            if musicActive {
+                return CGSize(width: notchSize.width + 2 * (notchSize.height + 6), height: notchSize.height)
+            }
             return notchSize
         case .peek:
             return CGSize(width: notchSize.width + 160, height: notchSize.height)
@@ -89,7 +101,8 @@ final class NotchModel {
             let width = max(notchSize.width + 300, prefs.expandedWidth)   // room for the top-strip controls
             switch page {
             case .home:
-                return CGSize(width: width, height: notchSize.height + prefs.expandedHeight)
+                let body = showsPlayer ? max(prefs.expandedHeight, 118) : prefs.expandedHeight
+                return CGSize(width: width, height: notchSize.height + body)
             case .mirror:
                 return CGSize(width: width, height: notchSize.height + Preferences.mirrorHeight)
             case .settings:
@@ -220,6 +233,58 @@ final class NotchModel {
                   info.percent == 100, previous.percent < 100 {
             showPeek(.fullyCharged)
         }
+    }
+
+    // MARK: Music
+
+    func startMusic() {
+        nowPlaying.onChange = { [weak self] in self?.musicChanged() }
+        if prefs.showNowPlaying { nowPlaying.start() }
+    }
+
+    /// Dev tools: fake music for snapshots.
+    func startMusicPreview(_ info: NowPlayingInfo, artwork: NSImage?) {
+        nowPlaying.onChange = { [weak self] in self?.musicChanged() }
+        nowPlaying.preview(info, artwork: artwork)
+    }
+
+    /// Settings → Music → "Show now playing".
+    func setNowPlayingEnabled(_ on: Bool) {
+        prefs.showNowPlaying = on
+        on ? nowPlaying.start() : nowPlaying.stop()
+        musicChanged()
+    }
+
+    /// Re-checks what the notch should show after music or settings change.
+    func musicChanged() {
+        let info = prefs.showNowPlaying ? nowPlaying.info : nil
+        let player = info != nil
+        let activity = prefs.showMusicActivity && (info?.playing ?? false)
+        if player != showsPlayer || activity != musicActive {
+            morph(peekAnimation) {
+                showsPlayer = player
+                musicActive = activity
+            }
+        }
+        updateAudioTap()
+    }
+
+    /// Bar heights for right now: real audio when possible, else a gentle animation.
+    func visualizerLevels(at date: Date) -> [Float] {
+        if prefs.visualizerMode == .live {
+            let snap = audioTap.snapshot()
+            if snap.live { return snap.levels }
+        }
+        return SyntheticLevels.levels(at: date)
+    }
+
+    func visualizerAppeared() { visibleBars += 1; updateAudioTap() }
+    func visualizerDisappeared() { visibleBars = max(visibleBars - 1, 0); updateAudioTap() }
+
+    /// The audio tap only runs while bars are on screen and music plays.
+    private func updateAudioTap() {
+        let playing = prefs.showNowPlaying && (nowPlaying.info?.playing ?? false)
+        audioTap.setActive(visibleBars > 0 && playing && prefs.visualizerMode == .live)
     }
 
     func showPeek(_ kind: PeekKind) {

@@ -24,6 +24,7 @@ struct NotchSettingsView: View {
                 switch model.settingsTab {
                 case .general: GeneralPane(prefs: model.prefs).transition(.settingsPane)
                 case .notch: NotchPane(prefs: model.prefs).transition(.settingsPane)
+                case .music: MusicPane(model: model).transition(.settingsPane)
                 case .alerts: AlertsPane(model: model).transition(.settingsPane)
                 case .about: AboutPane().transition(.settingsPane)
                 }
@@ -102,6 +103,46 @@ private struct NotchPane: View {
             }
             Row("Shadow") { LiquidToggle(isOn: $prefs.showShadow) }
         }
+    }
+}
+
+private struct MusicPane: View {
+    let model: NotchModel
+
+    var body: some View {
+        @Bindable var prefs = model.prefs
+        let enabled = Binding(get: { prefs.showNowPlaying }, set: { model.setNowPlayingEnabled($0) })
+        VStack(alignment: .leading, spacing: 10) {
+            Card {
+                Row("Show now playing") { LiquidToggle(isOn: enabled) }
+                Row("Show while closed") { LiquidToggle(isOn: $prefs.showMusicActivity) }
+                    .dimmed(!prefs.showNowPlaying)
+                Row("Bars") {
+                    Segmented(options: VisualizerMode.allCases, selection: $prefs.visualizerMode) { mode in
+                        Text(mode.title).font(.system(size: 12, weight: .semibold, design: .rounded))
+                    }
+                }
+                .dimmed(!prefs.showNowPlaying)
+                Row("Colour from album art") { LiquidToggle(isOn: $prefs.tintFromArtwork) }
+                    .dimmed(!prefs.showNowPlaying)
+                Row("Show app icon") { LiquidToggle(isOn: $prefs.showSourceIcon) }
+                    .dimmed(!prefs.showNowPlaying)
+            }
+            Text(status)
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.45))
+                .lineLimit(2)
+        }
+        .onChange(of: prefs.showMusicActivity) { model.musicChanged() }
+        .onChange(of: prefs.visualizerMode) { model.musicChanged() }
+    }
+
+    private var status: String {
+        if !model.nowPlaying.isAvailable { return "Music helper not found. Build with scripts/bundle.sh." }
+        if let info = model.nowPlaying.info {
+            return (info.playing ? "Playing: " : "Paused: ") + info.title
+        }
+        return "Works with Spotify, Apple Music, browsers and more. \"Live audio\" makes the bars follow the beat."
     }
 }
 

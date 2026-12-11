@@ -12,7 +12,7 @@ Hover over the notch and it flows open: mid-motion it takes the shape of the sha
 
 ## Why Notchalant?
 
-- **Lightweight:** built in native Swift and SwiftUI, with no Electron or web views. It uses about 20 MB of memory and 0% CPU when idle.
+- **Lightweight:** built in native Swift and SwiftUI, with no Electron or web views. It uses about 20 MB of memory and 0% CPU when idle (about 2% while the music bars are moving).
 - **Fluid motion:** one shades-shaped outline that morphs between states with a soft squash and stretch. Separate springs for opening and closing, plus staggered content fades.
 - **Event-driven:** it only does work when something actually happens, so nothing checks in the background on a timer.
 - **Accessible:** it respects macOS Reduce Motion, and screen readers announce real values instead of the animated frames in between.
@@ -24,8 +24,19 @@ Hover over the notch and it flows open: mid-motion it takes the shape of the sha
 |---|---|
 | **Collapsed** | Blends into the hardware notch |
 | **Peek** | Slides out sideways when you plug in your charger |
-| **Expanded** (on hover) | Clock, date and battery, plus mirror, settings and quit buttons |
+| **Music (closed)** | While music plays, the notch grows small "wings": album art on the left, bouncing bars on the right |
+| **Expanded** (on hover) | Clock, date and battery, plus mirror, settings and quit buttons. When music is playing, a music player replaces the clock |
 | **Mirror** | A live camera preview, so you can check yourself before a call. By default it's a tiny round tile on the home page (click it to turn the camera on); you can switch to a full-size mirror instead |
+
+### Music player
+
+Works with any app that shows up in macOS "Now Playing": Spotify, Apple Music, YouTube or Netflix in a browser, podcasts and more.
+
+- Album art (with the source app's icon), song title and artist
+- Progress bar with elapsed and remaining time (drag it to jump around)
+- Shuffle, previous, play/pause, next and repeat (off → all → one song)
+- Bars that bounce to the beat. Notchalant listens to your Mac's sound output and splits it into bass, low-mids, mids and highs. The first time, macOS asks for permission to record system audio. If you say no, the bars use a gentle built-in animation instead.
+- The player takes its colour from the album art
 
 ### Notifications
 
@@ -41,6 +52,7 @@ Click the gear in the open notch and the settings pour out of the notch itself, 
 
 - **General:** haptic feedback, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
 - **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
+- **Music:** show now playing, show the wings while closed, bars (Live audio or Animated), colour from album art, app icon
 - **Alerts:** turn each alert on or off, set the low-battery level and how long alerts stay on screen, and try each one
 - **About:** version and credits
 
@@ -49,6 +61,8 @@ All settings save automatically.
 ### Privacy
 
 The camera only runs while a mirror is showing the live preview, and stops the moment you turn it off or the notch closes. Video is shown on screen only: nothing is recorded, saved or sent anywhere.
+
+For the music bars, sound is analysed in memory a split second at a time and thrown away. It only runs while the bars are on screen and music is playing. Nothing is recorded, saved or sent anywhere.
 
 Macs without a notch (or external displays) get a drawn notch at the top centre of the screen.
 
@@ -68,7 +82,7 @@ cd Notchalant
 open build/Notchalant.app
 ```
 
-You can drag `build/Notchalant.app` into your Applications folder. The first time you open the mirror, macOS asks for camera permission.
+You can drag `build/Notchalant.app` into your Applications folder. The first time you open the mirror, macOS asks for camera permission. The first time music plays, it asks for permission to record system audio (used only for the bouncing bars).
 
 ### Straight from the terminal (for development)
 
@@ -77,7 +91,7 @@ swift build -c release
 .build/release/Notchalant &
 ```
 
-When run this way, macOS asks for camera permission on behalf of your terminal app instead of Notchalant.
+When run this way, macOS asks for camera permission on behalf of your terminal app instead of Notchalant. For the music player, run `./scripts/build-adapter.sh` once first.
 
 To stop it, hover over the notch and click ⏻, or run:
 
@@ -120,6 +134,9 @@ Sources/
 │   ├── NotchView.swift        What each state shows
 │   ├── BatteryMonitor.swift   Push-based battery updates
 │   ├── Camera.swift           Camera mirror (runs only while visible)
+│   ├── NowPlaying.swift       Reads and controls "Now Playing" from any app
+│   ├── AudioVisualizer.swift  Beat-synced bars (system audio → 4 frequency bands)
+│   ├── MusicViews.swift       Music player and the closed-notch "wings"
 │   ├── Preferences.swift      Saved user settings
 │   ├── SettingsView.swift     In-notch settings and custom liquid controls
 │   ├── AppInfo.swift          App name, version and credits
@@ -132,17 +149,20 @@ Sources/
     ├── FluidTextTransition.swift  Animated text replacement
     └── SoftEdgeMask.swift         Soft top/bottom fade mask
 Support/
-├── Info.plist             App identity and camera permission message
+├── Info.plist             App identity and camera/audio permission messages
 ├── Logo.png               Original logo artwork
 ├── AppIcon.icns           App icon (generated)
 ├── AppIcon-512.png        README logo (generated)
 └── Logo-256.png           Logo built into the app binary (generated)
+Vendor/
+└── mediaremote-adapter/   Now Playing helper (BSD-3 licence, see below)
 scripts/
 ├── bundle.sh              Builds Notchalant.app
+├── build-adapter.sh       Builds the Now Playing helper framework
 └── make-icon.swift        Regenerates the icon files from Logo.png
 Tests/
 ├── FluidMotionTests/      Number accuracy, carries and easing tests
-└── NotchalantTests/       Settings, notch sizing and battery alert tests
+└── NotchalantTests/       Settings, notch sizing, battery alert and music tests
 ```
 
 ## Tuning the feel
@@ -165,7 +185,7 @@ Pass `nil` to `RollingCounter` while data is loading. It shows a placeholder ins
 
 ## Roadmap
 
-- [ ] Now playing and media controls
+- [x] Now playing and media controls
 - [ ] Volume and brightness display
 - [ ] File shelf (drag files onto the notch)
 - [ ] Calendar events
@@ -179,3 +199,5 @@ Contact: [fanshi.dev@gmail.com](mailto:fanshi.dev@gmail.com)
 ## License
 
 [MIT](LICENSE)
+
+Notchalant includes [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) by Jonas van den Berg, under the BSD 3-Clause licence (see `Vendor/mediaremote-adapter/LICENSE`). It's what lets Notchalant see what's playing on macOS 15.4 and later.

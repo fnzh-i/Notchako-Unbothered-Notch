@@ -27,6 +27,13 @@ enum MirrorShape: String, CaseIterable, Identifiable {
     var style: RoundedCornerStyle { self == .squircle ? .continuous : .circular }
 }
 
+/// How the music bars move.
+enum VisualizerMode: String, CaseIterable, Identifiable {
+    case live, animated
+    var id: Self { self }
+    var title: String { self == .live ? "Live audio" : "Animated" }
+}
+
 /// Everything the user can change in Settings. Saved automatically to
 /// UserDefaults, and the notch reacts live because this class is @Observable.
 @Observable
@@ -54,6 +61,12 @@ final class Preferences {
         static let lowBatteryThreshold = 20
         static let fullChargeAlert = true
         static let peekDuration = 2.5
+        // Music
+        static let showNowPlaying = true
+        static let showMusicActivity = true
+        static let visualizerMode = VisualizerMode.live
+        static let tintFromArtwork = true
+        static let showSourceIcon = true
     }
 
     /// Height of the camera mirror page (below the hardware notch).
@@ -85,6 +98,13 @@ final class Preferences {
     var fullChargeAlert: Bool { didSet { store.set(fullChargeAlert, forKey: "fullChargeAlert") } }
     var peekDuration: Double { didSet { store.set(peekDuration, forKey: "peekDuration") } }
 
+    // MARK: Music
+    var showNowPlaying: Bool { didSet { store.set(showNowPlaying, forKey: "showNowPlaying") } }
+    var showMusicActivity: Bool { didSet { store.set(showMusicActivity, forKey: "showMusicActivity") } }
+    var visualizerMode: VisualizerMode { didSet { store.set(visualizerMode.rawValue, forKey: "visualizerMode") } }
+    var tintFromArtwork: Bool { didSet { store.set(tintFromArtwork, forKey: "tintFromArtwork") } }
+    var showSourceIcon: Bool { didSet { store.set(showSourceIcon, forKey: "showSourceIcon") } }
+
     init(store: UserDefaults = .standard) {
         self.store = store
         func load<T>(_ key: String, _ fallback: T) -> T { store.object(forKey: key) as? T ?? fallback }
@@ -106,6 +126,11 @@ final class Preferences {
         lowBatteryThreshold = load("lowBatteryThreshold", Defaults.lowBatteryThreshold)
         fullChargeAlert = load("fullChargeAlert", Defaults.fullChargeAlert)
         peekDuration = load("peekDuration", Defaults.peekDuration)
+        showNowPlaying = load("showNowPlaying", Defaults.showNowPlaying)
+        showMusicActivity = load("showMusicActivity", Defaults.showMusicActivity)
+        visualizerMode = VisualizerMode(rawValue: load("visualizerMode", "")) ?? Defaults.visualizerMode
+        tintFromArtwork = load("tintFromArtwork", Defaults.tintFromArtwork)
+        showSourceIcon = load("showSourceIcon", Defaults.showSourceIcon)
     }
 
     func resetToDefaults() {
@@ -127,5 +152,10 @@ final class Preferences {
         lowBatteryThreshold = Defaults.lowBatteryThreshold
         fullChargeAlert = Defaults.fullChargeAlert
         peekDuration = Defaults.peekDuration
+        showNowPlaying = Defaults.showNowPlaying
+        showMusicActivity = Defaults.showMusicActivity
+        visualizerMode = Defaults.visualizerMode
+        tintFromArtwork = Defaults.tintFromArtwork
+        showSourceIcon = Defaults.showSourceIcon
     }
 }

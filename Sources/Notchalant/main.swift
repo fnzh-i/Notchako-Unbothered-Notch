@@ -22,9 +22,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             model?.updateBattery(info, plugChanged: changedPlug)
         }
         battery.start()
+        model.startMusic()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         model.camera.stop()
+        model.nowPlaying.stop()
+        model.audioTap.setActive(false)
     }
 }
