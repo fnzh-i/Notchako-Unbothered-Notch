@@ -1,0 +1,104 @@
+import AppKit
+import SwiftUI
+
+/// Borderless, transparent panel that floats above the menu bar on every Space.
+final class NotchPanel: NSPanel {
+    init() {
+        super.init(contentRect: .zero,
+                   styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        level = .mainMenu + 3
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        isMovable = false
+        ignoresMouseEvents = true   // clicks pass through until you hover the notch
+        isReleasedWhenClosed = false
+    }
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+}
+
+/// Lets buttons respond on the first click without activating the app.
+final class FirstClickHostingView<V: View>: NSHostingView<V> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+@MainActor
+final class NotchPanelController {
+    /// The window never resizes. It's sized for the biggest state once, and
+    /// only the SwiftUI shape inside animates. Resizing an NSWindow every
+    /// frame is the #1 cause of janky notch apps.
+    private static let canvas = CGSize(width: 680, height: 260)
+
+    private let model: NotchModel
+    private let panel = NotchPanel()
+    private var monitors: [Any] = []
+    private var isHovering = false
+    private var centerX: CGFloat = 0
+    private var topY: CGFloat = 0
+
+    init(model: NotchModel) {
+        self.model = model
+        let host = FirstClickHostingView(rootView: NotchView(model: model))
+        host.sizingOptions = []            // skip auto-layout size work
+        panel.contentView = host
+        reposition()
+        panel.orderFrontRegardless()
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.reposition() } }
+
+        // Event-driven hover detection (no timers). Global = other apps are
+        // in front; local = the mouse is over our own panel.
+        let handler: (NSEvent) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.mouseMoved() }
+        }
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: handler) {
+            monitors.append(g)
+        }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .mouseExited], handler: { e in
+            handler(e); return e
+        }) {
+            monitors.append(l)
+        }
+    }
+
+    private func reposition() {
+        let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens[0]
+        let f = screen.frame
+        if screen.safeAreaInsets.top > 0 {
+            let left = screen.auxiliaryTopLeftArea?.width ?? 0
+            let right = screen.auxiliaryTopRightArea?.width ?? 0
+            model.notchSize = CGSize(width: f.width - left - right, height: screen.safeAreaInsets.top)
+        } else {
+            // No hardware notch (external display / older Mac): draw a fake one.
+            model.notchSize = CGSize(width: 190, height: max(f.maxY - screen.visibleFrame.maxY, 24))
+        }
+        centerX = f.midX
+        topY = f.maxY
+        let c = Self.canvas
+        panel.setFrame(NSRect(x: f.midX - c.width / 2, y: f.maxY - c.height,
+                              width: c.width, height: c.height), display: true)
+    }
+
+    private func mouseMoved() {
+        let p = NSEvent.mouseLocation
+        // Cheap early exit: ignore anything far from the top of the screen.
+        if !isHovering && p.y < topY - 60 { return }
+
+        let s: CGSize = model.state == .expanded
+            ? CGSize(width: model.size.width + 2 * model.topRadius, height: model.size.height)
+            : CGSize(width: model.notchSize.width + 24, height: model.notchSize.height + 6)
+        let hot = NSRect(x: centerX - s.width / 2, y: topY - s.height,
+                         width: s.width, height: s.height + 2)
+        let inside = hot.contains(p)
+        guard inside != isHovering else { return }
+        isHovering = inside
+        panel.ignoresMouseEvents = !inside
+        inside ? model.hoverBegan() : model.hoverEnded()
+    }
+}

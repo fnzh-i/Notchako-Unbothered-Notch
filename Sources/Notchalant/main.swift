@@ -1,0 +1,25 @@
+import AppKit
+
+// Entry point. No Dock icon, no menu bar item: just the notch.
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.accessory)
+    app.run()
+}
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let model = NotchModel()
+    private var controller: NotchPanelController?
+    private let battery = BatteryMonitor()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if DevTools.runIfRequested() { return }
+        controller = NotchPanelController(model: model)
+        battery.onChange = { [weak model] info, changedPlug in
+            model?.updateBattery(info, plugChanged: changedPlug)
+        }
+        battery.start()
+    }
+}
