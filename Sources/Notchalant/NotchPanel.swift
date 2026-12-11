@@ -30,7 +30,7 @@ final class NotchPanelController {
     /// The window never resizes. It's sized for the biggest state once, and
     /// only the SwiftUI shape inside animates. Resizing an NSWindow every
     /// frame is the #1 cause of janky notch apps.
-    private static let canvas = CGSize(width: 720, height: 300)
+    private static let canvas = CGSize(width: 760, height: 460)
 
     private let model: NotchModel
     private let panel = NotchPanel()
@@ -60,6 +60,12 @@ final class NotchPanelController {
         if let g = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: handler) {
             monitors.append(g)
         }
+        // Clicking anywhere outside the open Settings closes it.
+        if let c = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown], handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.clickedOutside() }
+        }) {
+            monitors.append(c)
+        }
         if let l = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .mouseExited], handler: { e in
             handler(e); return e
         }) {
@@ -85,17 +91,25 @@ final class NotchPanelController {
                               width: c.width, height: c.height), display: true)
     }
 
-    private func mouseMoved() {
-        let p = NSEvent.mouseLocation
-        // Cheap early exit: ignore anything far from the top of the screen.
-        if !isHovering && p.y < topY - 60 { return }
-
+    /// The area that counts as "on the notch" right now.
+    private func hotRect() -> NSRect {
         let s: CGSize = model.state == .expanded
             ? CGSize(width: model.size.width + 2 * model.topRadius, height: model.size.height)
             : CGSize(width: model.notchSize.width + 24, height: model.notchSize.height + 6)
-        let hot = NSRect(x: centerX - s.width / 2, y: topY - s.height,
-                         width: s.width, height: s.height + 2)
-        let inside = hot.contains(p)
+        return NSRect(x: centerX - s.width / 2, y: topY - s.height, width: s.width, height: s.height + 2)
+    }
+
+    private func clickedOutside() {
+        guard model.page == .settings, !hotRect().contains(NSEvent.mouseLocation) else { return }
+        model.closeSettings()
+    }
+
+    private func mouseMoved() {
+        let p = NSEvent.mouseLocation
+        // Cheap early exit: ignore anything far from the top of the screen.
+        if !isHovering && p.y < topY - 60 && model.page != .settings { return }
+
+        let inside = hotRect().contains(p)
         guard inside != isHovering else { return }
         isHovering = inside
         panel.ignoresMouseEvents = !inside

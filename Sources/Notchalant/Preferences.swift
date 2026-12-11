@@ -14,9 +14,9 @@ final class Preferences {
         static let showCameraButton = true
         static let mirrorFlip = true
         // Notch
-        static let expandedWidth = 460.0
+        static let expandedWidth = 520.0
         static let expandedHeight = 128.0
-        static let cornerRadius = 30.0
+        static let cornerRadius = 44.0
         static let bounce = 0.26
         static let animationResponse = 0.40
         static let showShadow = true

@@ -34,6 +34,16 @@ enum DevTools {
 
     // MARK: Snapshots
 
+    private static func save(_ view: some View, _ name: String, to dir: URL) {
+        let r = ImageRenderer(content: view)
+        r.scale = 2
+        if let img = r.nsImage, let tiff = img.tiffRepresentation,
+           let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
+            try? png.write(to: dir.appendingPathComponent("\(name).png"))
+            print("wrote \(name).png")
+        }
+    }
+
     private static func snapshot(to dir: URL) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let font = Font.system(size: 56, weight: .semibold, design: .rounded)
@@ -53,6 +63,39 @@ enum DevTools {
             ("rounded_heavy_preset", AnyView(RollingCounterFrame(units: 1195, target: 1195, precision: 0)
                 .font(.system(size: 56)).fluidTypography(.roundedHeavy))),
         ]
+        // Liquid notch at key moments of the animation.
+        let liquid: [(String, LiquidWobble, CGFloat, CGFloat, CGFloat)] = [
+            ("shades_rest_open", LiquidWobble(), 460, 160, 17),
+            ("shades_mid_motion", LiquidWobble(stretch: 1.1, bridge: 1), 460, 160, 17),
+            ("shades_settling", LiquidWobble(stretch: -0.2, bridge: 0.4), 460, 160, 17),
+            ("shades_collapsed", LiquidWobble(), 200, 32, 0),
+        ]
+        for (name, wobble, width, height, depth) in liquid {
+            let v = LiquidNotch(width: width, height: height, cornerRadius: depth > 0 ? 44 : 12, ear: depth > 0 ? 14 : 6,
+                                bridgeWidth: min(max(width * 0.2, 80), 120), bridgeDepth: depth, wobble: wobble)
+                .frame(width: 640, height: 360)
+                .background(LinearGradient(colors: [.purple, .orange, .teal], startPoint: .topLeading, endPoint: .bottomTrailing))
+            save(v, name, to: dir)
+        }
+
+        // Home page with the top-strip controls, on a black notch.
+        let home = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.home")!))
+        home.notchSize = CGSize(width: 200, height: 34)
+        home.state = .expanded
+        home.battery = BatteryInfo(percent: 71, isCharging: true, isPluggedIn: true)
+        save(NotchView(model: home).frame(width: 760, height: 200).background(Color(white: 0.3)), "home_top_strip", to: dir)
+
+        // Every settings tab, exactly as it renders inside the notch.
+        let model = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot")!))
+        for tab in SettingsTab.allCases {
+            model.settingsTab = tab
+            let v = NotchSettingsView(model: model)
+                .frame(width: 540, height: tab.bodyHeight)
+                .background(.black)
+                .environment(\.colorScheme, .dark)
+            save(v, "settings_\(tab.rawValue.lowercased())", to: dir)
+        }
+
         for (name, view) in frames {
             // Busy gradient background proves the mask is real transparency.
             let framed = view

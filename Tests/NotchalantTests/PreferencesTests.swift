@@ -58,6 +58,34 @@ import Testing
         #expect(model.state == .peek && model.peekKind == .lowBattery)
     }
 
+    @Test func settingsPourOutLargerAndStayOpen() {
+        let model = NotchModel(prefs: Preferences(store: freshStore()))
+        model.notchSize = CGSize(width: 200, height: 32)
+        model.hoverBegan()
+        let pulses = model.liquidPulse
+        model.openSettings()
+        #expect(model.page == .settings)
+        #expect(model.size == CGSize(width: 540, height: 32 + SettingsTab.general.bodyHeight))
+        #expect(model.liquidPulse == pulses + 1 && model.liquidGrowing)   // liquid wobble played
+        model.hoverEnded()
+        #expect(model.state == .expanded && model.page == .settings)      // sticky while adjusting
+        model.closeSettings()
+        #expect(model.liquidGrowing == false)                              // poured back in
+    }
+
+    @Test func switchingTabsResizesTheLiquid() {
+        let model = NotchModel(prefs: Preferences(store: freshStore()))
+        model.state = .expanded
+        model.page = .settings
+        let before = model.size.height
+        model.selectTab(.about)
+        #expect(model.size.height == before - (SettingsTab.general.bodyHeight - SettingsTab.about.bodyHeight))
+    }
+
+    @Test func logoIsBuiltIntoTheApp() {
+        #expect(AppInfo.logo != nil)
+    }
+
     @Test func creditsAreCorrect() {
         #expect(AppInfo.creator == "Evert Matthew Matias")
         #expect(AppInfo.email == "fanshi.dev@gmail.com")

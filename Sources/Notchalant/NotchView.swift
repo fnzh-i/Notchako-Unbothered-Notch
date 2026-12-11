@@ -14,14 +14,13 @@ extension FluidMotionConfig {
 
 struct NotchView: View {
     let model: NotchModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let size = model.size
         let shadow = model.state == .expanded && model.prefs.showShadow
         ZStack(alignment: .top) {
-            NotchShape(topRadius: model.topRadius, bottomRadius: model.bottomRadius)
-                .fill(.black)
-                .frame(width: size.width + model.topRadius * 2, height: size.height)
+            shades(size)
                 .shadow(color: .black.opacity(shadow ? 0.4 : 0), radius: 14, y: 6)
 
             content
@@ -31,6 +30,38 @@ struct NotchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
         .fluidMotion(.notch)
+    }
+
+    private func shape(_ size: CGSize, _ wobble: LiquidWobble) -> LiquidNotch {
+        LiquidNotch(width: size.width, height: size.height,
+                    cornerRadius: model.bottomRadius, ear: model.topRadius,
+                    bridgeWidth: model.bridgeWidth, bridgeDepth: model.bridgeDepth,
+                    wobble: wobble)
+    }
+
+    @ViewBuilder private func shades(_ size: CGSize) -> some View {
+        if reduceMotion {
+            shape(size, LiquidWobble())          // Reduce Motion: no squash and stretch
+        } else {
+            KeyframeAnimator(initialValue: LiquidWobble(), trigger: model.liquidPulse) { wobble in
+                shape(size, wobble)
+            } keyframes: { _ in
+                let grow = model.liquidGrowing
+                let k = model.liquidAmount
+                // Opening: stretch down, rebound, settle. Closing: the reverse.
+                KeyframeTrack(\.stretch) {
+                    CubicKeyframe((grow ? 1 : -0.8) * k, duration: 0.14)
+                    SpringKeyframe((grow ? -0.45 : 0.4) * k, duration: 0.22, spring: .snappy)
+                    SpringKeyframe(0, duration: 0.55, spring: .bouncy)
+                }
+                // The shades shape forms while it flows, then smooths out flat.
+                KeyframeTrack(\.bridge) {
+                    CubicKeyframe(1, duration: 0.16)
+                    CubicKeyframe(0.9, duration: 0.1)
+                    SpringKeyframe(0, duration: 0.45, spring: .smooth)
+                }
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -44,11 +75,17 @@ struct NotchView: View {
         case .expanded:
             Group {
                 switch model.page {
-                case .home: HomeView(model: model).transition(.notchContent)
-                case .mirror: MirrorView(model: model).transition(.notchContent)
+                case .home:
+                    // Home uses the strip beside the camera for its controls.
+                    HomeView(model: model).transition(.notchContent)
+                case .mirror:
+                    MirrorView(model: model).transition(.notchContent)
+                        .padding(.top, model.notchSize.height)    // stay below the camera
+                case .settings:
+                    NotchSettingsView(model: model).transition(.notchContent)
+                        .padding(.top, model.notchSize.height)
                 }
             }
-            .padding(.top, model.notchSize.height) // stay below the camera
             .transition(.notchContent)
         }
     }
@@ -88,38 +125,52 @@ private struct HomeView: View {
     let model: NotchModel
 
     var body: some View {
-        HStack(alignment: .center, spacing: 18) {
-            // TimelineView only ticks while this view exists (i.e. expanded),
-            // so the clock costs nothing when the notch is closed.
-            TimelineView(.everyMinute) { ctx in
-                VStack(alignment: .leading, spacing: 2) {
-                    // Times and dates are text, not counters: they roll as a
-                    // whole when the minute changes, never count up from 0.
-                    FluidTextTransition(ctx.date.formatted(.dateTime.hour().minute()), enterOnMount: true)
-                        .font(.system(size: 34, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                    FluidText(ctx.date.formatted(.dateTime.weekday(.wide).month().day()), mode: .word)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            // Top strip: controls sit either side of the camera cutout.
+            HStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    NotchButton(symbol: "power", help: "Quit Notchalant", plain: true) { NSApp.terminate(nil) }
                 }
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 12) {
-                if let b = model.battery { BatteryBadge(info: b) }
-                HStack(spacing: 8) {
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Color.clear.frame(width: model.notchSize.width)   // the hardware notch
+
+                HStack(spacing: 4) {
                     if model.prefs.showCameraButton {
-                        NotchButton(symbol: "camera.fill", help: "Mirror") { model.show(.mirror) }
+                        NotchButton(symbol: "web.camera", help: "Mirror", plain: true) { model.show(.mirror) }
                     }
-                    NotchButton(symbol: "gearshape.fill", help: "Settings") {
-                        SettingsWindowController.shared.show()
+                    NotchButton(symbol: "gearshape", help: "Settings", plain: true) { model.openSettings() }
+                    if let b = model.battery {
+                        BatteryBadge(info: b).padding(.leading, 6)
                     }
-                    NotchButton(symbol: "power", help: "Quit Notchalant") { NSApp.terminate(nil) }
                 }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            .padding(.horizontal, 16)
+            .frame(height: model.notchSize.height)
+
+            // Body: the clock gets the space to itself.
+            HStack {
+                // TimelineView only ticks while this view exists (i.e. expanded),
+                // so the clock costs nothing when the notch is closed.
+                TimelineView(.everyMinute) { ctx in
+                    VStack(alignment: .leading, spacing: 2) {
+                        // Times and dates are text, not counters: they roll as a
+                        // whole when the minute changes, never count up from 0.
+                        FluidTextTransition(ctx.date.formatted(.dateTime.hour().minute()), enterOnMount: true)
+                            .font(.system(size: 34, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                        FluidText(ctx.date.formatted(.dateTime.weekday(.wide).month().day()), mode: .word)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 26)
+            .frame(maxHeight: .infinity)
         }
         .foregroundStyle(.white)
-        .padding(.horizontal, 26)
-        .frame(maxHeight: .infinity)
     }
 }
 
@@ -174,18 +225,21 @@ private struct MirrorView: View {
 
 // MARK: - Small pieces
 
-private struct NotchButton: View {
+struct NotchButton: View {
     let symbol: String
     let help: String
+    /// Plain = icon only, with a highlight on hover (used in the top strip).
+    var plain = false
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: plain ? 14 : 12, weight: plain ? .semibold : .bold))
                 .frame(width: 28, height: 28)
-                .background(Circle().fill(.white.opacity(hovering ? 0.22 : 0.1)))
+                .background(Circle().fill(.white.opacity(hovering ? 0.2 : (plain ? 0 : 0.1))))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white.opacity(0.9))
@@ -203,7 +257,7 @@ private struct BatteryBadge: View {
             Image(systemName: info.isCharging ? "battery.100percent.bolt" : symbol)
                 .foregroundStyle(info.isCharging ? .green : (info.percent <= 20 ? .red : .white))
         }
-        .font(.system(size: 14, weight: .semibold))
+        .font(.system(size: 13, weight: .semibold))
     }
     private var symbol: String {
         switch info.percent {

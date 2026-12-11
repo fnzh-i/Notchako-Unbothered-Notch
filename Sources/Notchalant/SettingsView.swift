@@ -1,180 +1,410 @@
 import AppKit
 import SwiftUI
 
-/// Opens (or brings forward) the single Settings window.
-@MainActor
-final class SettingsWindowController {
-    static let shared = SettingsWindowController()
-    var model: NotchModel?
-    private var window: NSWindow?
-
-    func show() {
-        guard let model else { return }
-        if window == nil {
-            let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))
-            w.title = "Notchalant Settings"
-            w.styleMask = [.titled, .closable]
-            w.isReleasedWhenClosed = false
-            w.center()
-            window = w
-        }
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate()
-    }
-}
-
-struct SettingsView: View {
+/// Settings, poured out of the notch. Same black glass, rounded type and
+/// springy motion as the rest of the notch. Every control is custom so it
+/// matches the design and works inside the floating notch panel.
+struct NotchSettingsView: View {
     let model: NotchModel
+    @Namespace private var tabHighlight
 
     var body: some View {
-        TabView {
-            GeneralTab(prefs: model.prefs)
-                .tabItem { Label("General", systemImage: "gearshape") }
-            NotchTab(prefs: model.prefs, model: model)
-                .tabItem { Label("Notch", systemImage: "rectangle.topthird.inset.filled") }
-            NotificationsTab(prefs: model.prefs, model: model)
-                .tabItem { Label("Notifications", systemImage: "bell.badge") }
-            AboutTab()
-                .tabItem { Label("About", systemImage: "info.circle") }
-        }
-        .frame(width: 500, height: 430)
-    }
-}
-
-// MARK: - General
-
-private struct GeneralTab: View {
-    @Bindable var prefs: Preferences
-
-    var body: some View {
-        Form {
-            Section("Hover") {
-                Toggle("Haptic feedback when the notch opens", isOn: $prefs.hapticsEnabled)
-                SliderRow(title: "Open delay", value: $prefs.openDelay, range: 0...0.5, unit: "s")
-                SliderRow(title: "Close delay", value: $prefs.closeDelay, range: 0.05...0.6, unit: "s")
-            }
-            Section("Camera") {
-                Toggle("Show mirror button", isOn: $prefs.showCameraButton)
-                Toggle("Flip image like a mirror", isOn: $prefs.mirrorFlip)
-                Text("The camera only runs while the mirror is open. Nothing is recorded or saved.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section {
-                Button("Restore Defaults", role: .destructive) { prefs.resetToDefaults() }
-            }
-        }
-        .formStyle(.grouped)
-    }
-}
-
-// MARK: - Notch appearance & motion
-
-private struct NotchTab: View {
-    @Bindable var prefs: Preferences
-    let model: NotchModel
-
-    var body: some View {
-        Form {
-            Section("Size") {
-                SliderRow(title: "Width", value: $prefs.expandedWidth, range: 400...640, unit: "pt", decimals: 0)
-                SliderRow(title: "Height", value: $prefs.expandedHeight, range: 100...190, unit: "pt", decimals: 0)
-                SliderRow(title: "Corner roundness", value: $prefs.cornerRadius, range: 16...44, unit: "pt", decimals: 0)
-            }
-            Section("Motion") {
-                SliderRow(title: "Bounciness", value: $prefs.bounce, range: 0...0.45, unit: "", decimals: 2)
-                SliderRow(title: "Animation duration", value: $prefs.animationResponse, range: 0.25...0.6, unit: "s")
-                Toggle("Drop shadow when open", isOn: $prefs.showShadow)
-            }
-            Section {
-                Button("Preview Notch") { model.preview() }
-            }
-        }
-        .formStyle(.grouped)
-    }
-}
-
-// MARK: - Notifications
-
-private struct NotificationsTab: View {
-    @Bindable var prefs: Preferences
-    let model: NotchModel
-
-    var body: some View {
-        Form {
-            Section("Battery") {
-                Toggle("Charger connected", isOn: $prefs.chargingAlert)
-                Toggle("Fully charged", isOn: $prefs.fullChargeAlert)
-                Toggle("Low battery", isOn: $prefs.lowBatteryAlert)
-                Stepper(value: $prefs.lowBatteryThreshold, in: 5...50, step: 5) {
-                    LabeledContent("Warn at", value: "\(prefs.lowBatteryThreshold)%")
+        VStack(spacing: 12) {
+            HStack(spacing: 2) {
+                ForEach(SettingsTab.allCases) { tab in
+                    TabPill(title: tab.rawValue, selected: model.settingsTab == tab, namespace: tabHighlight) {
+                        model.selectTab(tab)
+                    }
                 }
+                Spacer()
+                NotchButton(symbol: "xmark", help: "Close") { model.closeSettings() }
+            }
+
+            ZStack(alignment: .top) {
+                switch model.settingsTab {
+                case .general: GeneralPane(prefs: model.prefs).transition(.settingsPane)
+                case .notch: NotchPane(prefs: model.prefs).transition(.settingsPane)
+                case .alerts: AlertsPane(model: model).transition(.settingsPane)
+                case .about: AboutPane().transition(.settingsPane)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 18)
+        .padding(.top, 6)
+        .padding(.bottom, 14)
+    }
+}
+
+// MARK: - Panes
+
+private struct GeneralPane: View {
+    @Bindable var prefs: Preferences
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 10) {
+            Card {
+                Row("Haptic feedback") { LiquidToggle(isOn: $prefs.hapticsEnabled) }
+                Row("Open delay", detail: seconds(prefs.openDelay)) {
+                    LiquidSlider(value: $prefs.openDelay, range: 0...0.5)
+                }
+                Row("Close delay", detail: seconds(prefs.closeDelay)) {
+                    LiquidSlider(value: $prefs.closeDelay, range: 0.05...0.6)
+                }
+            }
+            Card {
+                Row("Mirror button") { LiquidToggle(isOn: $prefs.showCameraButton) }
+                Row("Flip like a mirror") { LiquidToggle(isOn: $prefs.mirrorFlip) }
+            }
+            PillButton("Restore Defaults", symbol: "arrow.counterclockwise") {
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { prefs.resetToDefaults() }
+            }
+        }
+    }
+}
+
+private struct NotchPane: View {
+    @Bindable var prefs: Preferences
+
+    var body: some View {
+        Card {
+            Row("Width", detail: points(prefs.expandedWidth)) {
+                LiquidSlider(value: $prefs.expandedWidth, range: 480...640, step: 1)
+            }
+            Row("Height", detail: points(prefs.expandedHeight)) {
+                LiquidSlider(value: $prefs.expandedHeight, range: 100...190, step: 1)
+            }
+            Row("Roundness", detail: points(prefs.cornerRadius)) {
+                LiquidSlider(value: $prefs.cornerRadius, range: 16...64, step: 1)
+            }
+            Row("Bounciness", detail: percent(prefs.bounce / 0.45)) {
+                LiquidSlider(value: $prefs.bounce, range: 0...0.45)
+            }
+            Row("Speed", detail: seconds(prefs.animationResponse)) {
+                LiquidSlider(value: $prefs.animationResponse, range: 0.25...0.6)
+            }
+            Row("Shadow") { LiquidToggle(isOn: $prefs.showShadow) }
+        }
+    }
+}
+
+private struct AlertsPane: View {
+    let model: NotchModel
+
+    var body: some View {
+        @Bindable var prefs = model.prefs
+        VStack(alignment: .leading, spacing: 10) {
+            Card {
+                Row("Charger connected") { LiquidToggle(isOn: $prefs.chargingAlert) }
+                Row("Fully charged") { LiquidToggle(isOn: $prefs.fullChargeAlert) }
+                Row("Low battery") { LiquidToggle(isOn: $prefs.lowBatteryAlert) }
+                Row("Warn at") {
+                    LiquidStepper(value: $prefs.lowBatteryThreshold, range: 5...50, step: 5, suffix: "%")
+                }
+                .opacity(prefs.lowBatteryAlert ? 1 : 0.4)
                 .disabled(!prefs.lowBatteryAlert)
-            }
-            Section("Display") {
-                SliderRow(title: "Show for", value: $prefs.peekDuration, range: 1...6, unit: "s", decimals: 1)
-            }
-            Section("Try it") {
-                HStack {
-                    Button("Charging") { model.showPeek(.charging) }
-                    Button("Low battery") { model.showPeek(.lowBattery) }
-                    Button("Fully charged") { model.showPeek(.fullyCharged) }
+                Row("Show for", detail: seconds(prefs.peekDuration, decimals: 1)) {
+                    LiquidSlider(value: $prefs.peekDuration, range: 1...6)
                 }
             }
+            HStack(spacing: 6) {
+                Text("Try it").font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.5))
+                Spacer()
+                PillButton("Charging", symbol: "bolt.fill", tint: .green) { model.tryPeek(.charging) }
+                PillButton("Low", symbol: "battery.25percent", tint: .red) { model.tryPeek(.lowBattery) }
+                PillButton("Full", symbol: "battery.100percent", tint: .green) { model.tryPeek(.fullyCharged) }
+            }
         }
-        .formStyle(.grouped)
     }
 }
 
-// MARK: - About & credits
-
-private struct AboutTab: View {
+private struct AboutPane: View {
     var body: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "rectangle.topthird.inset.filled")
-                .font(.system(size: 48, weight: .regular))
-                .foregroundStyle(.tint)
-                .padding(.bottom, 4)
-            Text(AppInfo.name).font(.system(size: 26, weight: .bold, design: .rounded))
-            Text("Version \(AppInfo.version)").foregroundStyle(.secondary)
-            Text("Your notch, but effortlessly cool.").italic().foregroundStyle(.secondary)
-
-            Divider().frame(width: 220).padding(.vertical, 8)
-
-            Text("Created by").font(.caption).foregroundStyle(.secondary)
-            Text(AppInfo.creator).font(.headline)
-            Link(AppInfo.email, destination: URL(string: "mailto:\(AppInfo.email)")!)
-            Link("github.com/fnzh-i/Notchalant", destination: AppInfo.github)
-                .font(.callout)
-
-            Spacer()
-            Text("© 2026 \(AppInfo.creator) · MIT License")
-                .font(.caption2).foregroundStyle(.tertiary)
+        VStack(spacing: 4) {
+            AppLogo(size: 52)
+            Text(AppInfo.name).font(.system(size: 22, weight: .bold, design: .rounded))
+            Text("Version \(AppInfo.version) · Your notch, but effortlessly cool.")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.5))
+            Card {
+                Row("Created by") {
+                    Text(AppInfo.creator).font(.system(size: 13, weight: .semibold, design: .rounded))
+                }
+                Row("Contact") {
+                    LinkText(AppInfo.email, url: URL(string: "mailto:\(AppInfo.email)")!)
+                }
+                Row("Source") {
+                    LinkText("github.com/fnzh-i/Notchalant", url: AppInfo.github)
+                }
+            }
+            .padding(.top, 6)
         }
-        .padding(28)
         .frame(maxWidth: .infinity)
     }
 }
 
-// MARK: - Helpers
+// MARK: - Building blocks
 
-private struct SliderRow: View {
+/// The app logo: from the app bundle's icon when packaged, else the running icon.
+struct AppLogo: View {
+    let size: CGFloat
+    var body: some View {
+        Image(nsImage: AppInfo.logo ?? NSApp.applicationIconImage)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: size, height: size)
+    }
+}
+
+/// Tappable link text in the notch's accent green.
+private struct LinkText: View {
     let title: String
-    @Binding var value: Double
-    let range: ClosedRange<Double>
-    let unit: String
-    var decimals = 2
+    let url: URL
+    @State private var hovering = false
+
+    init(_ title: String, url: URL) {
+        self.title = title
+        self.url = url
+    }
 
     var body: some View {
-        LabeledContent {
-            HStack {
-                Slider(value: $value, in: range).frame(width: 190)
-                Text(value, format: .number.precision(.fractionLength(decimals)))
-                    .monospacedDigit()
-                    .frame(width: 44, alignment: .trailing)
-                Text(unit).foregroundStyle(.secondary).frame(width: 18, alignment: .leading)
+        Button { NSWorkspace.shared.open(url) } label: {
+            HStack(spacing: 4) {
+                Text(title)
+                Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .bold))
             }
-        } label: {
-            Text(title)
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .foregroundStyle(.green.opacity(hovering ? 1 : 0.85))
+            .underline(hovering)
         }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct Card<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        VStack(spacing: 0) {
+            Group(subviews: content) { rows in
+                ForEach(Array(rows.enumerated()), id: \.offset) { i, row in
+                    if i > 0 { Rectangle().fill(.white.opacity(0.07)).frame(height: 1) }
+                    row
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.07)))
+    }
+}
+
+private struct Row<Control: View>: View {
+    let title: String
+    let detail: String?
+    @ViewBuilder let control: Control
+
+    init(_ title: String, detail: String? = nil, @ViewBuilder control: () -> Control) {
+        self.title = title
+        self.detail = detail
+        self.control = control()
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title).font(.system(size: 13, weight: .medium, design: .rounded))
+                .foregroundStyle(.white.opacity(0.88))
+            Spacer(minLength: 8)
+            if let detail {
+                Text(detail)
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.45))
+                    .frame(width: 44, alignment: .trailing)
+            }
+            control
+        }
+        .frame(height: 34)
+    }
+}
+
+private struct TabPill: View {
+    let title: String
+    let selected: Bool
+    let namespace: Namespace.ID
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .foregroundStyle(.white.opacity(selected ? 1 : 0.5))
+                .background {
+                    if selected {
+                        // The highlight slides between tabs like a bead of liquid.
+                        Capsule().fill(.white.opacity(0.15))
+                            .matchedGeometryEffect(id: "tab", in: namespace)
+                    }
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .animation(.spring(response: 0.38, dampingFraction: 0.72), value: selected)
+    }
+}
+
+/// Toggle whose knob stretches like a droplet while it slides.
+private struct LiquidToggle: View {
+    @Binding var isOn: Bool
+
+    var body: some View {
+        Capsule()
+            .fill(isOn ? Color.green : .white.opacity(0.16))
+            .frame(width: 38, height: 22)
+            .overlay(alignment: isOn ? .trailing : .leading) {
+                Capsule().fill(.white)
+                    .keyframeAnimator(initialValue: 18.0, trigger: isOn) { knob, width in
+                        knob.frame(width: width, height: 18)
+                    } keyframes: { _ in
+                        CubicKeyframe(25, duration: 0.12)
+                        SpringKeyframe(18, duration: 0.32, spring: .bouncy)
+                    }
+                    .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
+                    .padding(2)
+            }
+            .contentShape(Capsule())
+            .onTapGesture {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.68)) { isOn.toggle() }
+            }
+            .accessibilityElement()
+            .accessibilityAddTraits(.isButton)
+            .accessibilityValue(isOn ? "On" : "Off")
+    }
+}
+
+/// iOS-style fill slider: no knob, the track swells while you drag it.
+private struct LiquidSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double? = nil
+    @State private var dragging = false
+
+    var body: some View {
+        GeometryReader { g in
+            let span = range.upperBound - range.lowerBound
+            let fraction = min(max((value - range.lowerBound) / span, 0), 1)
+            let thickness: CGFloat = dragging ? 10 : 6
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.14))
+                Capsule().fill(.white.opacity(dragging ? 1 : 0.85))
+                    .frame(width: max(g.size.width * fraction, thickness))
+            }
+            .frame(height: thickness)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        dragging = true
+                        let f = min(max(drag.location.x / g.size.width, 0), 1)
+                        var v = range.lowerBound + Double(f) * span
+                        if let step { v = (v / step).rounded() * step }
+                        value = min(max(v, range.lowerBound), range.upperBound)
+                    }
+                    .onEnded { _ in dragging = false }
+            )
+            .animation(.spring(response: 0.28, dampingFraction: 0.62), value: dragging)
+        }
+        .frame(width: 160, height: 22)
+    }
+}
+
+private struct LiquidStepper: View {
+    @Binding var value: Int
+    let range: ClosedRange<Int>
+    let step: Int
+    let suffix: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            round("minus") { value = max(range.lowerBound, value - step) }
+            Text("\(value)\(suffix)")
+                .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                .contentTransition(.numericText(value: Double(value)))
+                .frame(width: 40)
+            round("plus") { value = min(range.upperBound, value + step) }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: value)
+    }
+
+    private func round(_ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .bold))
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(.white.opacity(0.14)))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct PillButton: View {
+    let title: String
+    let symbol: String
+    var tint: Color = .white
+    let action: () -> Void
+    @State private var hovering = false
+
+    init(_ title: String, symbol: String, tint: Color = .white, action: @escaping () -> Void) {
+        self.title = title
+        self.symbol = symbol
+        self.tint = tint
+        self.action = action
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .foregroundStyle(tint == .white ? .white : tint)
+                .background(Capsule().fill(.white.opacity(hovering ? 0.2 : 0.1)))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
+// MARK: - Formatting & transitions
+
+private func seconds(_ v: Double, decimals: Int = 2) -> String {
+    v.formatted(.number.precision(.fractionLength(decimals))) + "s"
+}
+private func points(_ v: Double) -> String { "\(Int(v.rounded()))" }
+private func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
+
+extension AnyTransition {
+    /// Tabs slide in from below through a soft blur, like they surface from the liquid.
+    static var settingsPane: AnyTransition {
+        .asymmetric(
+            insertion: .modifier(active: PaneSurface(active: true), identity: PaneSurface(active: false))
+                .animation(.smooth(duration: 0.32).delay(0.06)),
+            removal: .opacity.animation(.easeOut(duration: 0.1))
+        )
+    }
+}
+
+private struct PaneSurface: ViewModifier {
+    let active: Bool
+    func body(content: Content) -> some View {
+        content
+            .blur(radius: active ? 6 : 0)
+            .opacity(active ? 0 : 1)
+            .offset(y: active ? 14 : 0)
     }
 }

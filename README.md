@@ -1,15 +1,19 @@
-# Notchalant
+<p align="center">
+  <img src="Support/AppIcon-512.png" width="160" alt="Notchalant logo">
+</p>
+
+<h1 align="center">Notchalant</h1>
 
 > Your notch, but effortlessly cool.
 
 **Notchalant** turns the notch on your MacBook into something useful, without slowing your Mac down.
 
-Hover over the notch and it springs open with fluid, bouncy motion. Plug in your charger and a battery indicator slides out from the sides. Check yourself in the built-in camera mirror. Numbers roll into place like an odometer, and text rises through a soft fade.
+Hover over the notch and it flows open: mid-motion it takes the shape of the shades from the logo (rounded lenses and a nose-bridge arch), then settles into a clean, straight-edged panel. It flows back into the notch the same way when you leave. Plug in your charger and a battery indicator slides out from the sides. Check yourself in the built-in camera mirror. Numbers roll into place like an odometer, and text rises through a soft fade.
 
 ## Why Notchalant?
 
-- **Lightweight:** built in native Swift and SwiftUI, with no Electron or web views. It uses about 11 MB of memory and 0% CPU when idle.
-- **Fluid motion:** one shape that morphs between states, with separate springs for opening and closing and staggered content fades.
+- **Lightweight:** built in native Swift and SwiftUI, with no Electron or web views. It uses about 20 MB of memory and 0% CPU when idle.
+- **Fluid motion:** one shades-shaped outline that morphs between states with a soft squash and stretch. Separate springs for opening and closing, plus staggered content fades.
 - **Event-driven:** it only does work when something actually happens, so nothing checks in the background on a timer.
 - **Accessible:** it respects macOS Reduce Motion, and screen readers announce real values instead of the animated frames in between.
 - **Reusable motion system:** includes **FluidMotion**, a separate SwiftUI module for rolling counters and text reveals that you can use in your own apps.
@@ -33,11 +37,11 @@ Small "peek" alerts slide out of the notch when:
 
 ### Settings
 
-Click the gear in the open notch to customise it:
+Click the gear in the open notch and the settings pour out of the notch itself, in the same style. Click ✕ or anywhere outside to pour them back in.
 
 - **General:** haptic feedback, open/close delay, camera mirror options
 - **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
-- **Notifications:** turn each alert on or off, set the low-battery level and how long alerts stay on screen
+- **Alerts:** turn each alert on or off, set the low-battery level and how long alerts stay on screen, and try each one
 - **About:** version and credits
 
 All settings save automatically.
@@ -110,13 +114,14 @@ Sources/
 ├── Notchalant/            The app
 │   ├── main.swift             App startup (no Dock icon)
 │   ├── NotchPanel.swift       Transparent window over the notch + hover detection
-│   ├── NotchShape.swift       The morphing notch outline
+│   ├── LiquidNotch.swift      The shades-shaped notch and its squash-and-stretch
+│   ├── NotchShape.swift       Plain notch outline (used when Reduce Motion is on)
 │   ├── NotchModel.swift       States and all spring/motion tuning
 │   ├── NotchView.swift        What each state shows
 │   ├── BatteryMonitor.swift   Push-based battery updates
 │   ├── Camera.swift           Camera mirror (runs only while visible)
 │   ├── Preferences.swift      Saved user settings
-│   ├── SettingsView.swift     Settings window (General, Notch, Notifications, About)
+│   ├── SettingsView.swift     In-notch settings and custom liquid controls
 │   ├── AppInfo.swift          App name, version and credits
 │   └── MotionLab.swift        Developer-only demo and snapshot tools
 └── FluidMotion/           Reusable motion module
@@ -127,9 +132,14 @@ Sources/
     ├── FluidTextTransition.swift  Animated text replacement
     └── SoftEdgeMask.swift         Soft top/bottom fade mask
 Support/
-└── Info.plist             App identity and camera permission message
+├── Info.plist             App identity and camera permission message
+├── Logo.png               Original logo artwork
+├── AppIcon.icns           App icon (generated)
+├── AppIcon-512.png        README logo (generated)
+└── Logo-256.png           Logo built into the app binary (generated)
 scripts/
-└── bundle.sh              Builds Notchalant.app
+├── bundle.sh              Builds Notchalant.app
+└── make-icon.swift        Regenerates the icon files from Logo.png
 Tests/
 ├── FluidMotionTests/      Number accuracy, carries and easing tests
 └── NotchalantTests/       Settings, notch sizing and battery alert tests

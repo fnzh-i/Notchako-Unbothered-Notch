@@ -15,9 +15,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let battery = BatteryMonitor()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if let logo = AppInfo.logo { NSApp.applicationIconImage = logo }
         if DevTools.runIfRequested() { return }
         controller = NotchPanelController(model: model)
-        SettingsWindowController.shared.model = model
         battery.onChange = { [weak model] info, changedPlug in
             model?.updateBattery(info, plugChanged: changedPlug)
         }

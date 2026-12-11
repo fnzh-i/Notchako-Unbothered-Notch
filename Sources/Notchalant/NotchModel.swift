@@ -7,7 +7,20 @@ enum NotchState: Equatable {
     case expanded    // full panel on hover
 }
 
-enum ExpandedPage: Equatable { case home, mirror }
+enum ExpandedPage: Equatable { case home, mirror, settings }
+
+enum SettingsTab: String, CaseIterable, Identifiable {
+    case general = "General", notch = "Notch", alerts = "Alerts", about = "About"
+    var id: Self { self }
+
+    /// Height of each tab's content, so the liquid resizes to fit.
+    var bodyHeight: CGFloat {
+        switch self {
+        case .general, .notch, .alerts: 292
+        case .about: 292
+        }
+    }
+}
 
 enum PeekKind: Equatable { case charging, lowBattery, fullyCharged }
 
@@ -27,6 +40,13 @@ final class NotchModel {
 
     var state: NotchState = .collapsed
     var page: ExpandedPage = .home
+    var settingsTab: SettingsTab = .general
+    var isHovering = false
+
+    // Liquid motion: every resize bumps `liquidPulse`, which plays the
+    // squash-and-stretch keyframes in NotchView.
+    var liquidPulse = 0
+    var liquidGrowing = true
     var peekKind: PeekKind = .charging
     var notchSize = CGSize(width: 185, height: 32)
     var battery: BatteryInfo?
@@ -63,9 +83,15 @@ final class NotchModel {
         case .peek:
             return CGSize(width: notchSize.width + 160, height: notchSize.height)
         case .expanded:
-            let width = max(notchSize.width + 200, prefs.expandedWidth)
-            let body = page == .mirror ? Preferences.mirrorHeight : prefs.expandedHeight
-            return CGSize(width: width, height: notchSize.height + body)
+            let width = max(notchSize.width + 300, prefs.expandedWidth)   // room for the top-strip controls
+            switch page {
+            case .home:
+                return CGSize(width: width, height: notchSize.height + prefs.expandedHeight)
+            case .mirror:
+                return CGSize(width: width, height: notchSize.height + Preferences.mirrorHeight)
+            case .settings:
+                return CGSize(width: max(width, 540), height: notchSize.height + settingsTab.bodyHeight)
+            }
         }
     }
 
@@ -73,9 +99,32 @@ final class NotchModel {
     var topRadius: CGFloat { state == .expanded ? 14 : 6 }
     var bottomRadius: CGFloat { state == .expanded ? prefs.cornerRadius : 12 }
 
+    /// Deepest point of the shades' nose-bridge arch, reached mid-animation.
+    /// At rest the arch is fully flattened, so the edges are straight.
+    var bridgeDepth: CGFloat { 17 }
+    var bridgeWidth: CGFloat { min(max(size.width * 0.2, 60), 120) }
+
+    // MARK: Liquid
+
+    /// Applies a change with a spring AND kicks off the liquid wobble.
+    private func morph(_ animation: Animation, _ change: () -> Void) {
+        let old = size
+        withAnimation(animation) { change() }
+        let new = size
+        let dh = new.height - old.height
+        let dw = new.width - old.width
+        guard abs(dh) > 1 || abs(dw) > 1 else { return }
+        liquidGrowing = dh > 0 || (abs(dh) <= 1 && dw > 0)
+        liquidPulse += 1
+    }
+
+    /// How much wobble to apply (follows the Bounciness setting).
+    var liquidAmount: Double { 0.5 + prefs.bounce * 2 }
+
     // MARK: Hover
 
     func hoverBegan() {
+        isHovering = true
         collapseWork?.cancel(); collapseWork = nil
         guard state != .expanded, openWork == nil else { return }
         let work = DispatchWorkItem { [weak self] in
@@ -92,8 +141,10 @@ final class NotchModel {
     }
 
     func hoverEnded() {
+        isHovering = false
         openWork?.cancel(); openWork = nil
-        guard state == .expanded, collapseWork == nil else { return }
+        // Settings stay open until you close them or click elsewhere.
+        guard state == .expanded, page != .settings, collapseWork == nil else { return }
         scheduleCollapse(after: prefs.closeDelay)
     }
 
@@ -101,31 +152,50 @@ final class NotchModel {
         if prefs.hapticsEnabled {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
-        withAnimation(openAnimation) { state = .expanded }
+        morph(openAnimation) { state = .expanded }
+    }
+
+    private func collapseNow() {
+        collapseWork?.cancel(); collapseWork = nil
+        morph(closeAnimation) {
+            state = isPeeking ? .peek : .collapsed
+            page = .home
+        }
     }
 
     private func scheduleCollapse(after delay: Double) {
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.collapseWork = nil
-            withAnimation(self.closeAnimation) {
-                self.state = self.isPeeking ? .peek : .collapsed
-                self.page = .home
-            }
+            self.collapseNow()
         }
         collapseWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func show(_ page: ExpandedPage) {
-        withAnimation(openAnimation) { self.page = page }
+        morph(openAnimation) { self.page = page }
     }
 
-    /// Used by Settings so you can see changes without hovering the notch.
-    func preview() {
-        collapseWork?.cancel(); collapseWork = nil
-        withAnimation(openAnimation) { state = .expanded }
-        scheduleCollapse(after: 1.8)
+    // MARK: Settings
+
+    func openSettings() { show(.settings) }
+
+    func closeSettings() {
+        guard page == .settings else { return }
+        if isHovering { show(.home) } else { collapseNow() }
+    }
+
+    func selectTab(_ tab: SettingsTab) {
+        guard tab != settingsTab else { return }
+        morph(.spring(response: prefs.animationResponse, dampingFraction: 0.8)) { settingsTab = tab }
+    }
+
+    /// "Try it" buttons: pour the notch back in, then show the alert.
+    func tryPeek(_ kind: PeekKind) {
+        collapseNow()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            self?.showPeek(kind)
+        }
     }
 
     // MARK: Notifications (live activities)
@@ -152,11 +222,11 @@ final class NotchModel {
         peekKind = kind
         let seconds = prefs.peekDuration
         peekUntil = Date().addingTimeInterval(seconds)
-        if state == .collapsed { withAnimation(peekAnimation) { state = .peek } }
+        if state == .collapsed { morph(peekAnimation) { state = .peek } }
         peekWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.state == .peek else { return }
-            withAnimation(self.closeAnimation) { self.state = .collapsed }
+            self.morph(self.closeAnimation) { self.state = .collapsed }
         }
         peekWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
