@@ -80,7 +80,7 @@ final class NotchModel {
         self.shelf = shelf ?? ShelfStore()
     }
 
-    static let shelfHeight: CGFloat = 150
+    static let shelfHeight: CGFloat = 122
 
     // MARK: Springs (tunable in Settings → Notch)
 
@@ -214,7 +214,10 @@ final class NotchModel {
     }
 
     func show(_ page: ExpandedPage) {
-        morph(openAnimation) { self.page = page }
+        morph(openAnimation) {
+            self.page = page
+            if page != .home { tinyMirrorLive = false }   // camera off when you leave home
+        }
     }
 
     // MARK: Shelf

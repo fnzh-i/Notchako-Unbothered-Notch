@@ -15,6 +15,8 @@ extension FluidMotionConfig {
 struct NotchView: View {
     let model: NotchModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Shared by the camera button (top strip) and the mirror tile (home).
+    @Namespace private var mirrorSpace
 
     var body: some View {
         let size = model.size
@@ -80,20 +82,26 @@ struct NotchView: View {
                 .frame(height: model.notchSize.height)
                 .transition(.notchContent)
         case .expanded:
-            Group {
-                switch model.page {
-                case .home:
-                    // Home uses the strip beside the camera for its controls.
-                    HomeView(model: model).transition(.notchContent)
-                case .mirror:
-                    MirrorView(model: model).transition(.notchContent)
-                        .padding(.top, model.notchSize.height)    // stay below the camera
-                case .settings:
-                    NotchSettingsView(model: model).transition(.notchContent)
-                        .padding(.top, model.notchSize.height)
-                case .shelf:
-                    ShelfView(model: model).transition(.notchContent)
-                        .padding(.top, model.notchSize.height)
+            VStack(spacing: 0) {
+                // One top strip for every page, so the controls never jump around.
+                TopStrip(model: model, mirrorSpace: mirrorSpace)
+                    .frame(height: model.notchSize.height)
+                Group {
+                    switch model.page {
+                    case .home: HomeView(model: model, mirrorSpace: mirrorSpace).transition(.notchContent)
+                    case .mirror: MirrorView(model: model).transition(.notchContent)
+                    case .settings: NotchSettingsView(model: model).transition(.notchContent)
+                    case .shelf: ShelfView(model: model).transition(.notchContent)
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .overlay(alignment: .topLeading) {
+                // The camera button that pours down into the mirror tile.
+                if model.prefs.showCameraButton && model.prefs.mirrorStyle == .tiny {
+                    MirrorBlob(model: model, tileSize: NotchModel.mirrorTileSize)
+                        .matchedGeometryEffect(id: model.tinyMirrorLive ? MirrorAnchor.tile : MirrorAnchor.button,
+                                               in: mirrorSpace, isSource: false)
                 }
             }
             .transition(.notchContent)
@@ -131,87 +139,92 @@ private struct PeekView: View {
 
 // MARK: - Home page
 
+// MARK: - Top strip
+
+/// Controls either side of the camera cutout. The button for the page you're
+/// on shows a filled icon; the rest are outlines.
+private struct TopStrip: View {
+    let model: NotchModel
+    let mirrorSpace: Namespace.ID
+
+    var body: some View {
+        let page = model.page
+        HStack(spacing: 0) {
+            HStack(spacing: 4) {
+                NotchButton(symbol: "house", active: page == .home, help: "Home") { model.show(.home) }
+                ShelfButton(model: model)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Color.clear.frame(width: model.notchSize.width)   // the hardware notch
+
+            HStack(spacing: 4) {
+                if model.prefs.showCameraButton && model.prefs.mirrorStyle == .tiny {
+                    // Where the camera button lives. The outlined button itself is the
+                    // floating blob, so it can travel down to the tile.
+                    Color.clear.frame(width: 28, height: 28)
+                        .matchedGeometryEffect(id: MirrorAnchor.button, in: mirrorSpace)
+                        .overlay {
+                            // Mirror open: a filled camera sits here; press it to turn off.
+                            if model.tinyMirrorLive {
+                                NotchButton(symbol: "camera", active: true, help: "Turn off camera") {
+                                    model.setMirrorOpen(false)
+                                }
+                                .transition(.asymmetric(
+                                    insertion: .scale(scale: 0.4).combined(with: .opacity)
+                                        .animation(.spring(response: 0.3, dampingFraction: 0.6).delay(0.2)),
+                                    removal: .opacity.animation(.easeOut(duration: 0.06))))
+                            }
+                        }
+                } else if model.prefs.showCameraButton {
+                    NotchButton(symbol: "camera", active: page == .mirror, help: "Mirror") {
+                        model.show(page == .mirror ? .home : .mirror)
+                    }
+                }
+                NotchButton(symbol: "gearshape", active: page == .settings, help: "Settings") {
+                    page == .settings ? model.closeSettings() : model.openSettings()
+                }
+                if let b = model.battery {
+                    BatteryBadge(info: b).padding(.leading, 6)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(.horizontal, 16)
+        .foregroundStyle(.white)
+    }
+}
+
+// MARK: - Home page
+
 private struct HomeView: View {
     let model: NotchModel
-    @Namespace private var mirrorSpace
+    let mirrorSpace: Namespace.ID
 
     private var tinyMirror: Bool { model.prefs.showCameraButton && model.prefs.mirrorStyle == .tiny }
     private var tileSize: CGFloat { NotchModel.mirrorTileSize }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Top strip: controls sit either side of the camera cutout.
-            HStack(spacing: 0) {
-                HStack(spacing: 4) {
-                    NotchButton(symbol: "power", help: "Quit Notchalant", plain: true) { NSApp.terminate(nil) }
-                    ShelfButton(model: model)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                Color.clear.frame(width: model.notchSize.width)   // the hardware notch
-
-                HStack(spacing: 4) {
-                    if tinyMirror {
-                        // Where the camera button lives. The button itself is the
-                        // floating blob below, so it can travel to the tile.
-                        Color.clear.frame(width: 28, height: 28)
-                            .matchedGeometryEffect(id: MirrorAnchor.button, in: mirrorSpace)
-                            .overlay {
-                                // While the mirror is open, its off switch sits up here.
-                                if model.tinyMirrorLive {
-                                    NotchButton(help: "Turn off camera", plain: true,
-                                                action: { model.setMirrorOpen(false) }) {
-                                        MirrorGlyph(size: 17, off: true)
-                                    }
-                                    .transition(.asymmetric(
-                                        insertion: .scale(scale: 0.4).combined(with: .opacity)
-                                            .animation(.spring(response: 0.3, dampingFraction: 0.6).delay(0.2)),
-                                        removal: .opacity.animation(.easeOut(duration: 0.06))))
-                                }
-                            }
-                    } else if model.prefs.showCameraButton {
-                        NotchButton(help: "Mirror", plain: true, action: { model.show(.mirror) }) {
-                            MirrorGlyph(size: 16)
-                        }
-                    }
-                    NotchButton(symbol: "gearshape", help: "Settings", plain: true) { model.openSettings() }
-                    if let b = model.battery {
-                        BatteryBadge(info: b).padding(.leading, 6)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
+        // Body: the music player when something plays, otherwise the clock.
+        HStack(spacing: 14) {
+            if model.showsPlayer {
+                MusicPlayerView(model: model, artSize: min(model.size.height - model.notchSize.height - 30, 96))
+                    .transition(.notchContent)
+            } else {
+                clock.transition(.notchContent)
+                Spacer()
             }
-            .padding(.horizontal, 16)
-            .frame(height: model.notchSize.height)
-
-            // Body: the music player when something plays, otherwise the clock.
-            HStack(spacing: 14) {
-                if model.showsPlayer {
-                    MusicPlayerView(model: model, artSize: min(model.size.height - model.notchSize.height - 30, 96))
-                        .transition(.notchContent)
-                } else {
-                    clock.transition(.notchContent)
-                    Spacer()
-                }
-                if tinyMirror && model.tinyMirrorLive {
-                    // Empty slot the mirror tile pours into.
-                    Color.clear.frame(width: tileSize, height: tileSize)
-                        .matchedGeometryEffect(id: MirrorAnchor.tile, in: mirrorSpace)
-                        .transition(.identity)
-                }
-            }
-            .padding(.leading, model.showsPlayer ? 18 : 26)
-            .padding(.trailing, 14)
-            .padding(.bottom, 4)
-            .frame(maxHeight: .infinity)
-        }
-        .overlay(alignment: .topLeading) {
-            if tinyMirror {
-                MirrorBlob(model: model, tileSize: tileSize)
-                    .matchedGeometryEffect(id: model.tinyMirrorLive ? MirrorAnchor.tile : MirrorAnchor.button,
-                                           in: mirrorSpace, isSource: false)
+            if tinyMirror && model.tinyMirrorLive {
+                // Empty slot the mirror tile pours into.
+                Color.clear.frame(width: tileSize, height: tileSize)
+                    .matchedGeometryEffect(id: MirrorAnchor.tile, in: mirrorSpace)
+                    .transition(.identity)
             }
         }
+        .padding(.leading, model.showsPlayer ? 18 : 26)
+        .padding(.trailing, 14)
+        .padding(.bottom, 4)
+        .frame(maxHeight: .infinity)
         .foregroundStyle(.white)
     }
 
@@ -320,6 +333,7 @@ private struct MirrorBlob: View {
 
     private func toggle() {
         let open = model.tinyMirrorLive
+        if !open && model.page != .home { model.show(.home) }
         if !reduceMotion { pulse += 1 }
         model.setMirrorOpen(!open)
     }
@@ -360,8 +374,6 @@ private struct MirrorView: View {
             .background(Color.white.opacity(0.05))
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
-            NotchButton(symbol: "chevron.left", help: "Back") { model.show(.home) }
-                .padding(8)
         }
         .padding(.horizontal, 14)
         .padding(.top, 6)
@@ -384,9 +396,17 @@ private struct MirrorView: View {
 
 // MARK: - Small pieces
 
-extension NotchButton where Icon == Image {
+extension NotchButton where Icon == AnyView {
     init(symbol: String, help: String, plain: Bool = false, action: @escaping () -> Void) {
-        self.init(help: help, plain: plain, action: action) { Image(systemName: symbol) }
+        self.init(help: help, plain: plain, action: action) { AnyView(Image(systemName: symbol)) }
+    }
+
+    /// Top-strip button: outlined icon, or filled while it's the active one.
+    init(symbol: String, active: Bool, help: String, action: @escaping () -> Void) {
+        self.init(help: help, plain: true, action: action) {
+            AnyView(Image(systemName: active ? symbol + ".fill" : symbol)
+                .contentTransition(.symbolEffect(.replace)))
+        }
     }
 }
 

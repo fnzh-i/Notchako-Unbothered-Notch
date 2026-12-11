@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         battery.start()
         model.startMusic()
+        AirDrop.cleanUp()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

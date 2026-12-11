@@ -77,4 +77,18 @@ import Testing
         model.mouseUp()
         #expect(!model.draggingOut)
     }
+
+    @Test func droppedFilesAndTextBecomeRealFilesForAirDrop() async throws {
+        let a = try makeFile("send.txt")
+        let out = dir.appendingPathComponent("airdrop")
+        let providers = [NSItemProvider(contentsOf: a)!, NSItemProvider(object: "Hello there" as NSString)]
+        let urls: [URL] = await withCheckedContinuation { c in
+            let ok = ShelfStore.resolveFiles(providers, savingInto: out) { c.resume(returning: $0) }
+            #expect(ok)
+        }
+        #expect(urls.count == 2)
+        #expect(urls.contains { $0.lastPathComponent == "send.txt" })
+        let saved = try #require(urls.first { $0.pathExtension == "txt" && $0.lastPathComponent != "send.txt" })
+        #expect(try String(contentsOf: saved, encoding: .utf8) == "Hello there")
+    }
 }

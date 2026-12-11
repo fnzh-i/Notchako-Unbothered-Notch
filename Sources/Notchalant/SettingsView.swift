@@ -17,7 +17,6 @@ struct NotchSettingsView: View {
                     }
                 }
                 Spacer()
-                NotchButton(symbol: "xmark", help: "Close") { model.closeSettings() }
             }
 
             ZStack(alignment: .top) {
@@ -87,8 +86,12 @@ private struct GeneralPane: View {
                 Row("Flip like a mirror") { LiquidToggle(isOn: $prefs.mirrorFlip) }
                     .dimmed(!prefs.showCameraButton)
             }
-            PillButton("Restore Defaults", symbol: "arrow.counterclockwise") {
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { prefs.resetToDefaults() }
+            HStack(spacing: 8) {
+                PillButton("Quit Notchalant", symbol: "power", tint: .red) { NSApp.terminate(nil) }
+                Spacer()
+                PillButton("Restore Defaults", symbol: "arrow.counterclockwise") {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { prefs.resetToDefaults() }
+                }
             }
         }
     }

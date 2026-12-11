@@ -56,15 +56,7 @@ final class ShelfStore {
     /// Saves raw data (e.g. an image from a web page) as a file, then shelves it.
     @discardableResult
     func addData(_ data: Data, name: String) -> URL? {
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var url = folder.appendingPathComponent(name)
-        let base = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
-        var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = folder.appendingPathComponent("\(base) \(n)").appendingPathExtension(ext)
-            n += 1
-        }
-        guard (try? data.write(to: url)) != nil else { return nil }
+        guard let url = Self.writeUnique(data, name: name, in: folder) else { return nil }
         add([url])
         return url
     }
@@ -112,47 +104,74 @@ final class ShelfStore {
 
     /// Accepts files, images, links and text dropped on the notch.
     func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        Self.resolveFiles(providers, savingInto: folder) { [weak self] urls in self?.add(urls) }
+    }
+
+    /// Turns whatever was dropped into real files. Files are used as they are;
+    /// images, links and text are saved into `folder` first. Calls `done` once,
+    /// on the main thread, with everything that worked. Returns false if
+    /// nothing usable was dropped.
+    @discardableResult
+    static func resolveFiles(_ providers: [NSItemProvider], savingInto folder: URL,
+                             done: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var urls: [URL] = []
+        func found(_ url: URL?) {
+            if let url { lock.lock(); urls.append(url); lock.unlock() }
+            group.leave()
+        }
+        func save(_ data: Data, _ name: String) -> URL? { writeUnique(data, name: name, in: folder) }
+
         var accepted = false
         for p in providers {
             if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                accepted = true
-                _ = p.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    Task { @MainActor in self.add([url]) }
-                }
+                accepted = true; group.enter()
+                _ = p.loadObject(ofClass: URL.self) { url, _ in found(url) }
             } else if let type = p.registeredTypeIdentifiers.compactMap(UTType.init).first(where: { $0.conforms(to: .image) }) {
-                accepted = true
-                let name = (p.suggestedName ?? "Image").replacingOccurrences(of: "/", with: "-")
-                let ext = type.preferredFilenameExtension ?? "png"
+                accepted = true; group.enter()
+                let name = filename(p.suggestedName ?? "Image", ext: type.preferredFilenameExtension ?? "png")
                 p.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                    guard let data else { return }
-                    Task { @MainActor in self.addData(data, name: Self.filename(name, ext: ext)) }
+                    found(data.flatMap { save($0, name) })
                 }
             } else if p.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
-                accepted = true
+                accepted = true; group.enter()
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
                     // A web link becomes a .webloc file you can double-click.
-                    let plist = try? PropertyListSerialization.data(
-                        fromPropertyList: ["URL": url.absoluteString], format: .xml, options: 0)
-                    let title = url.host() ?? "Link"
-                    Task { @MainActor in
-                        if let plist { self.addData(plist, name: Self.filename(title, ext: "webloc")) }
+                    let plist = url.flatMap {
+                        try? PropertyListSerialization.data(fromPropertyList: ["URL": $0.absoluteString], format: .xml, options: 0)
                     }
+                    found(plist.flatMap { save($0, filename(url?.host() ?? "Link", ext: "webloc")) })
                 }
             } else if p.canLoadObject(ofClass: String.self) {
-                accepted = true
+                accepted = true; group.enter()
                 _ = p.loadObject(ofClass: String.self) { text, _ in
-                    guard let text else { return }
-                    let title = String(text.prefix(24)).components(separatedBy: .newlines).first ?? "Text"
-                    Task { @MainActor in self.addData(Data(text.utf8), name: Self.filename(title, ext: "txt")) }
+                    let title = text.map { String($0.prefix(24)).components(separatedBy: .newlines).first ?? "Text" } ?? "Text"
+                    found(text.flatMap { save(Data($0.utf8), filename(title, ext: "txt")) })
                 }
             }
+        }
+        group.notify(queue: .main) {
+            let result = urls
+            MainActor.assumeIsolated { done(result) }
         }
         return accepted
     }
 
-    static func filename(_ name: String, ext: String) -> String {
+    /// Writes data to `folder/name`, adding " 2", " 3"… instead of overwriting.
+    nonisolated static func writeUnique(_ data: Data, name: String, in folder: URL) -> URL? {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var url = folder.appendingPathComponent(name)
+        let base = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = folder.appendingPathComponent("\(base) \(n)").appendingPathExtension(ext)
+            n += 1
+        }
+        return (try? data.write(to: url)) != nil ? url : nil
+    }
+
+    nonisolated static func filename(_ name: String, ext: String) -> String {
         let clean = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let base = clean.isEmpty ? "Item" : clean

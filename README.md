@@ -25,7 +25,7 @@ Hover over the notch and it flows open: mid-motion it takes the shape of the sha
 | **Collapsed** | Blends into the hardware notch |
 | **Peek** | Slides out sideways when you plug in your charger |
 | **Music (closed)** | While music plays, the notch grows small "wings": album art on the left, bouncing bars on the right |
-| **Expanded** (on hover) | Clock, date and battery, plus mirror, settings and quit buttons. When music is playing, a music player replaces the clock |
+| **Expanded** (on hover) | Clock, date and battery, plus Home, Shelf, Mirror and Settings buttons along the top (the one you are on shows a filled icon). When music is playing, a music player replaces the clock |
 | **Mirror** | A live camera preview, so you can check yourself before a call. By default a camera icon sits next to the gear; click it and the notch grows while the button pours down into a live mirror tile (press the slashed camera next to the gear to turn it off); you can switch to a full-size mirror instead |
 
 ### Shelf
@@ -36,7 +36,8 @@ Drag anything onto the notch (files, folders, images from a web page, links or t
 - **Drag it back out** to drop the full original file anywhere: Finder, Mail, Slack, a browser upload…
 - **Right-click** for Open, Show in Finder, Copy and Remove
 - Hover an item and click ✕ to remove it, or use 🗑 to clear the shelf
-- Open it any time with the tray button next to ⏻
+- **AirDrop:** drop anything on the AirDrop box at the right of the shelf and the AirDrop window opens, ready to send. Click the box to AirDrop everything on the shelf at once
+- Open it any time with the tray button next to Home
 
 Files you drop stay where they are; the shelf only remembers them, and removing one never deletes your file. Images, links and text that aren't files yet are saved in `~/Library/Application Support/Notchalant/Shelf` and deleted when you remove them.
 
@@ -60,9 +61,9 @@ Small "peek" alerts slide out of the notch when:
 
 ### Settings
 
-Click the gear in the open notch and the settings pour out of the notch itself, in the same style. Click ✕ or anywhere outside to pour them back in.
+Click the gear in the open notch and the settings pour out of the notch itself, in the same style. Click the gear again, or anywhere outside, to pour them back in.
 
-- **General:** open at login, haptic feedback, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
+- **General:** open at login, haptic feedback, Quit Notchalant, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
 - **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
 - **Music:** show now playing, show the wings while closed, bars (Live audio or Animated), colour from album art, app icon
 - **Alerts:** turn each alert on or off, set the low-battery level and how long alerts stay on screen, and try each one
@@ -105,7 +106,7 @@ swift build -c release
 
 When run this way, macOS asks for camera permission on behalf of your terminal app instead of Notchalant. For the music player, run `./scripts/build-adapter.sh` once first.
 
-To stop it, hover over the notch and click ⏻, or run:
+To stop it, open Settings in the notch and click Quit Notchalant, or run:
 
 ```bash
 pkill Notchalant
@@ -152,6 +153,7 @@ Sources/
 │   ├── Shelf.swift            Shelf storage: drops, thumbnails, open/reveal/copy
 │   ├── ShelfView.swift        Shelf page, tray button and drag in/out
 │   ├── LoginItem.swift        "Open at login" (macOS Login Items)
+│   ├── AirDrop.swift          Sends files with AirDrop
 │   ├── Preferences.swift      Saved user settings
 │   ├── SettingsView.swift     In-notch settings and custom liquid controls
 │   ├── AppInfo.swift          App name, version and credits

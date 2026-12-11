@@ -2,15 +2,16 @@ import SwiftUI
 
 // MARK: - Top-strip button
 
-/// Tray icon next to ⏻. Shows how many things are on the shelf.
+/// Tray icon next to Home. Filled while the shelf is open; shows how many
+/// things are on it.
 struct ShelfButton: View {
     let model: NotchModel
 
     var body: some View {
         let count = model.shelf.items.count
-        NotchButton(help: "Shelf", plain: true, action: { model.show(.shelf) }) {
-            Image(systemName: count > 0 ? "tray.full" : "tray")
-                .contentTransition(.symbolEffect(.replace))
+        let active = model.page == .shelf
+        NotchButton(symbol: count > 0 ? "tray.full" : "tray", active: active, help: "Shelf") {
+            model.show(active ? .home : .shelf)
         }
         .overlay(alignment: .topTrailing) {
             if count > 0 {
@@ -41,23 +42,6 @@ struct ShelfView: View {
         let targeted = model.dropTargeted
         VStack(spacing: 8) {
             HStack(spacing: 8) {
-                NotchButton(symbol: "chevron.left", help: "Back") { model.show(.home) }
-                Text("Shelf").font(.system(size: 14, weight: .semibold, design: .rounded))
-                if !shelf.items.isEmpty {
-                    Text("\(shelf.items.count)")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.45))
-                        .contentTransition(.numericText())
-                }
-                Spacer()
-                if !shelf.items.isEmpty {
-                    NotchButton(symbol: "trash", help: "Clear shelf") {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { shelf.clear() }
-                    }
-                    .transition(.scale.combined(with: .opacity))
-                }
-            }
-
             ZStack {
                 if shelf.items.isEmpty {
                     EmptyShelf(targeted: targeted).transition(.opacity)
@@ -68,6 +52,10 @@ struct ShelfView: View {
                         } else {
                             ScrollView(.horizontal, showsIndicators: false) { tiles }
                         }
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        ClearButton { withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { shelf.clear() } }
+                            .padding(2)
                     }
                     .overlay {
                         // Glow while you drag more in.
@@ -80,10 +68,15 @@ struct ShelfView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .scaleEffect(targeted ? 1.02 : 1)
+
+            if AirDrop.isAvailable || model.isSnapshot {
+                AirDropZone(model: model)
+            }
+            }
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
-        .padding(.top, 6)
+        .padding(.top, 4)
         .padding(.bottom, 12)
         .onAppear { model.shelf.prune() }
         .animation(.spring(response: 0.35, dampingFraction: 0.75), value: shelf.items.isEmpty)
@@ -222,5 +215,138 @@ struct ShelfDropZone: ViewModifier {
                 set: { on in withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) { model.dropTargeted = on } }
             )) { model.dropped($0) }
         }
+    }
+}
+
+// MARK: - AirDrop
+
+/// Drop files here to send them with AirDrop. Click it to AirDrop
+/// everything on the shelf.
+private struct AirDropZone: View {
+    let model: NotchModel
+    @State private var targeted = false
+    @State private var hovering = false
+    @State private var sent = 0
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        VStack(spacing: 6) {
+            ZStack {
+                // Ripples spread out while you hold a file over it.
+                if targeted {
+                    Ripples().transition(.opacity)
+                }
+                AirDropGlyph()
+                    .frame(width: 28, height: 28)
+                    .symbolEffect(.bounce, value: sent)
+                    .scaleEffect(targeted ? 1.15 : 1)
+            }
+            .frame(width: 52, height: 52)
+            Text(targeted ? "Let go" : "AirDrop")
+                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .contentTransition(.opacity)
+        }
+        .foregroundStyle(targeted ? Color.accentAirDrop : .white.opacity(hovering ? 0.9 : 0.65))
+        .frame(width: 92)
+        .frame(maxHeight: .infinity)
+        .background(shape.fill(targeted ? Color.accentAirDrop.opacity(0.16) : .white.opacity(hovering ? 0.08 : 0.04)))
+        .overlay(shape.stroke(targeted ? Color.accentAirDrop.opacity(0.7) : .white.opacity(0.12),
+                              style: StrokeStyle(lineWidth: 1.5, dash: targeted ? [] : [5, 4])))
+        .contentShape(shape)
+        .scaleEffect(targeted ? 1.05 : (hovering ? 1.02 : 1))
+        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: targeted)
+        .animation(.easeOut(duration: 0.15), value: hovering)
+        .onHover { hovering = $0 }
+        .onTapGesture {
+            let urls = model.shelf.items.map(\.url)
+            guard !urls.isEmpty else { NSSound.beep(); return }
+            sent += 1
+            AirDrop.send(urls)
+        }
+        .modifier(AirDropTarget(model: model, targeted: $targeted) { sent += 1 })
+        .help(model.shelf.items.isEmpty ? "Drop files here to AirDrop them"
+                                        : "Drop files here to AirDrop them, or click to AirDrop everything on the shelf")
+    }
+}
+
+private struct AirDropTarget: ViewModifier {
+    let model: NotchModel
+    @Binding var targeted: Bool
+    let onSend: () -> Void
+
+    func body(content: Content) -> some View {
+        if model.isSnapshot {
+            content
+        } else {
+            content.onDrop(of: ShelfStore.dropTypes, isTargeted: $targeted) { providers in
+                ShelfStore.resolveFiles(providers, savingInto: AirDrop.folder) { urls in
+                    onSend()
+                    AirDrop.send(urls)
+                }
+            }
+        }
+    }
+}
+
+/// AirDrop-style rings, drawn so it matches the other notch icons.
+private struct AirDropGlyph: View {
+    var body: some View {
+        Canvas { ctx, s in
+            let c = CGPoint(x: s.width / 2, y: s.height / 2)
+            let lw = s.width * 0.08
+            ctx.fill(Path(ellipseIn: CGRect(x: c.x - lw * 1.1, y: c.y - lw * 1.1, width: lw * 2.2, height: lw * 2.2)),
+                     with: .foreground)
+            for (i, r) in [0.2, 0.33, 0.46].enumerated() {
+                var arc = Path()
+                // Open at the bottom, like the AirDrop rings.
+                arc.addArc(center: c, radius: s.width * r, startAngle: .degrees(125 - Double(i) * 6),
+                           endAngle: .degrees(55 + Double(i) * 6), clockwise: false)
+                ctx.stroke(arc, with: .foreground, style: StrokeStyle(lineWidth: lw, lineCap: .round))
+            }
+        }
+    }
+}
+
+private struct Ripples: View {
+    @State private var go = false
+
+    var body: some View {
+        ZStack {
+            ForEach(0..<3) { i in
+                Circle()
+                    .stroke(Color.accentAirDrop.opacity(0.6), lineWidth: 1.5)
+                    .scaleEffect(go ? 1.6 : 0.4)
+                    .opacity(go ? 0 : 1)
+                    .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false).delay(Double(i) * 0.45), value: go)
+            }
+        }
+        .onAppear { go = true }
+    }
+}
+
+extension Color {
+    /// AirDrop blue.
+    static let accentAirDrop = Color(red: 0.25, green: 0.62, blue: 1.0)
+}
+
+/// Small "clear all" button in the corner of the shelf.
+private struct ClearButton: View {
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: hovering ? "trash.fill" : "trash")
+                .font(.system(size: 11, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(.white.opacity(hovering ? 0.16 : 0.06)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white.opacity(0.8))
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .help("Clear shelf")
     }
 }

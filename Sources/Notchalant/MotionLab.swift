@@ -139,6 +139,13 @@ enum DevTools {
         save(NotchView(model: music).frame(width: 760, height: 60).background(Color(white: 0.3)), "music_activity", to: dir)
         music.prefs.resetToDefaults()
 
+        // Settings inside the notch, with the shared top strip.
+        let settingsModel = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot")!))
+        settingsModel.isSnapshot = true
+        settingsModel.state = .expanded
+        settingsModel.page = .settings
+        save(NotchView(model: settingsModel).frame(width: 760, height: 460).background(Color(white: 0.3)), "settings_in_notch", to: dir)
+
         // Every settings tab, exactly as it renders inside the notch.
         let model = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot")!))
         model.isSnapshot = true
