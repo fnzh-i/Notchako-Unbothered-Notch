@@ -44,11 +44,19 @@ enum DevTools {
     private static func save(_ view: some View, _ name: String, to dir: URL) {
         let r = ImageRenderer(content: view)
         r.scale = 2
+        r.isOpaque = true
         if let img = r.nsImage, let tiff = img.tiffRepresentation,
            let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) {
             try? png.write(to: dir.appendingPathComponent("\(name).png"))
             print("wrote \(name).png")
         }
+    }
+
+    /// A clean layout store, so snapshots never show your real widgets.
+    private static func freshLayouts() -> LayoutStore {
+        let d = UserDefaults(suiteName: "notchalant.snapshot.layouts")!
+        d.removePersistentDomain(forName: "notchalant.snapshot.layouts")
+        return LayoutStore(store: d)
     }
 
     private static func snapshot(to dir: URL) {
@@ -86,7 +94,7 @@ enum DevTools {
         }
 
         // Home page with the top-strip controls, on a black notch.
-        let home = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.home")!))
+        let home = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.home")!), layouts: freshLayouts())
         home.isSnapshot = true
         home.notchSize = CGSize(width: 200, height: 34)
         home.state = .expanded
@@ -107,7 +115,7 @@ enum DevTools {
         try? FileManager.default.createDirectory(at: shelfDir, withIntermediateDirectories: true)
         let shelfModel = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.shelf")!),
                                     shelf: ShelfStore(store: UserDefaults(suiteName: "notchalant.snapshot.shelf")!,
-                                                      folder: shelfDir))
+                                                      folder: shelfDir), layouts: freshLayouts())
         shelfModel.isSnapshot = true
         shelfModel.shelf.clear()
         shelfModel.state = .expanded
@@ -124,7 +132,7 @@ enum DevTools {
         shelfModel.shelf.clear()
 
         // Music: player on the home page, and the "wings" while closed.
-        let music = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.music")!))
+        let music = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.music")!), layouts: freshLayouts())
         music.isSnapshot = true
         music.startMusicPreview(NowPlayingInfo(
             title: "Midnight Drive", artist: "The Notchalants", album: "Demo", bundleID: "com.apple.Music",
@@ -139,15 +147,57 @@ enum DevTools {
         save(NotchView(model: music).frame(width: 760, height: 60).background(Color(white: 0.3)), "music_activity", to: dir)
         music.prefs.resetToDefaults()
 
+        // Widgets: each profile, every clock style, and edit mode.
+        let board = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.widgets")!),
+                               layouts: freshLayouts())
+        board.isSnapshot = true
+        board.notchSize = CGSize(width: 200, height: 34)
+        board.state = .expanded
+        board.battery = BatteryInfo(percent: 71, isCharging: false, isPluggedIn: false)
+        board.startMusicPreview(NowPlayingInfo(
+            title: "Midnight Drive", artist: "The Notchalants", album: "Demo", bundleID: "com.apple.Music",
+            appBundleID: "com.apple.Music", playing: true, rate: 1, duration: 214, elapsed: 83, timestamp: .now,
+            shuffleMode: 3, repeatMode: 2, supportedCommands: [6, 7]),
+            artwork: Self.demoArtwork())
+        let now = Date()
+        CalendarFeed.shared.preview([
+            .init(id: "1", title: "Design review", start: now.addingTimeInterval(1800), end: now.addingTimeInterval(5400),
+                  allDay: false, color: .systemOrange),
+            .init(id: "2", title: "Lunch with Sam", start: now.addingTimeInterval(9000), end: now.addingTimeInterval(12600),
+                  allDay: false, color: .systemGreen),
+            .init(id: "3", title: "Ship Notchalant", start: now.addingTimeInterval(90000), end: now.addingTimeInterval(93600),
+                  allDay: false, color: .systemPurple),
+        ])
+        func shot(_ name: String, height: CGFloat = 240) {
+            save(NotchView(model: board).frame(width: 760, height: height).background(Color(white: 0.3)), name, to: dir)
+        }
+        shot("widgets_default")
+        board.layouts.select(board.layouts.profiles[1].id)
+        board.layouts.update(board.layouts.widgets[2].id) { $0.noteText = "Notako 2.0 launch\nPolish the streaks screen\nRecord the demo video #roadmap #launch #design" }
+        shot("widgets_focus")
+        save(TakoMark().frame(width: 240).padding(20).background(.white), "tako_mark", to: dir)
+        board.layouts.add(.shortcuts)
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { board.setEditing(true) }
+        shot("widgets_editing")
+        withTransaction(still) { board.setEditing(false) }
+        board.layouts.addBlank()
+        let clockID = board.layouts.widgets[0].id
+        for style in ClockStyle.allCases {
+            board.layouts.update(clockID) { $0.clockStyle = style; $0.showSeconds = style == .compact }
+            shot("clock_\(style.rawValue)", height: 200)
+        }
+
         // Settings inside the notch, with the shared top strip.
-        let settingsModel = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot")!))
+        let settingsModel = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot")!), layouts: freshLayouts())
         settingsModel.isSnapshot = true
         settingsModel.state = .expanded
         settingsModel.page = .settings
         save(NotchView(model: settingsModel).frame(width: 760, height: 460).background(Color(white: 0.3)), "settings_in_notch", to: dir)
 
         // Every settings tab, exactly as it renders inside the notch.
-        let model = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot")!))
+        let model = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot")!), layouts: freshLayouts())
         model.isSnapshot = true
         for tab in SettingsTab.allCases {
             model.settingsTab = tab

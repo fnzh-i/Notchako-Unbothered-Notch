@@ -9,6 +9,7 @@ let infoPlist = support.appendingPathComponent("Info.plist").path
 let logo = support.appendingPathComponent("Logo-256.png").path
 let popHover = support.appendingPathComponent("Sounds/pop-hover.wav").path
 let popPress = support.appendingPathComponent("Sounds/pop-press.wav").path
+let tako = support.appendingPathComponent("Notako/tako-peeking.svg").path
 
 let package = Package(
     name: "Notchalant",
@@ -30,7 +31,9 @@ let package = Package(
                                            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                                            "-Xlinker", "__pop_hover", "-Xlinker", popHover,
                                            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
-                                           "-Xlinker", "__pop_press", "-Xlinker", popPress])]
+                                           "-Xlinker", "__pop_press", "-Xlinker", popPress,
+                                           "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                                           "-Xlinker", "__tako", "-Xlinker", tako])]
         ),
         .testTarget(name: "FluidMotionTests", dependencies: ["FluidMotion"]),
         .testTarget(name: "NotchalantTests", dependencies: ["Notchalant"]),

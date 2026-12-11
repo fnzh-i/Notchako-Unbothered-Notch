@@ -263,8 +263,37 @@ private struct AboutPane: View {
                 }
             }
             .padding(.top, 6)
+            NotakoNote().padding(.top, 8)
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// A quick note about Notako, the app the Notes widget is styled after.
+private struct NotakoNote: View {
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: Notako.openAppStore) {
+            HStack(spacing: 8) {
+                TakoMark().frame(height: 20)
+                (Text("Like the Notes widget? Try ")
+                    + Text("Notako").foregroundColor(Notako.gold).bold()
+                    + Text(" on the App Store"))
+                    .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(hovering ? 0.9 : 0.6))
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(Notako.gold)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(Capsule().fill(.white.opacity(hovering ? 0.1 : 0.05)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .help("Get Notako on the App Store")
     }
 }
 
@@ -514,7 +543,7 @@ private struct LiquidStepper: View {
     }
 }
 
-private struct PillButton: View {
+struct PillButton: View {
     let title: String
     let symbol: String
     var tint: Color = .white

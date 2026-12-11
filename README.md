@@ -25,8 +25,20 @@ Hover over the notch and it flows open: mid-motion it takes the shape of the sha
 | **Collapsed** | Blends into the hardware notch |
 | **Peek** | Slides out sideways when you plug in your charger |
 | **Music (closed)** | While music plays, the notch grows small "wings": album art on the left, bouncing bars on the right |
-| **Expanded** (on hover) | Clock, date and battery, plus Home, Shelf, Mirror and Settings buttons along the top (the one you are on shows a filled icon). When music is playing, a music player replaces the clock |
+| **Expanded** (on hover) | Your widgets (clock, now playing, calendar, notes, app shortcuts) and battery, plus Home, Shelf, Customize, Mirror and Settings buttons along the top (the one you are on shows a filled icon) |
 | **Mirror** | A live camera preview, so you can check yourself before a call. By default a camera icon sits next to the gear; click it and the notch grows while the button pours down into a live mirror tile (press the slashed camera next to the gear to turn it off); you can switch to a full-size mirror instead |
+
+### Widgets and layouts
+
+The home page is made of widgets you arrange yourself. The notch flows to fit whatever you put in it.
+
+- **Clock:** four styles (Classic, Stacked, Compact, Minimal), 12 or 24-hour time, optional seconds, and four date formats
+- **Now Playing:** the music player. It hides itself when nothing is playing
+- **Calendar:** today's date and your next events (and tomorrow's, if you like). Click an event to open it in Calendar
+- **Notes:** styled after [Notako](https://apps.apple.com/app/id6806778468), with Tako peeking in the corner. The first line is the title and #tags become pills. Click to type straight into the notch; it saves as you type
+- **App Shortcuts:** your favourite apps, one click to open. Add apps with the + tile, right-click one to remove it
+- **Customize:** press the Customize button in the top strip. The widgets wiggle; drag them to reorder, use − to remove, ••• for size (Small, Medium, Large) and options, and **Add Widget** for more. Press **Done** or click anywhere else to finish
+- **Profiles:** save different layouts (it starts with *Default* and *Focus*) and switch between them from the profile menu in Customize, or by right-clicking the Customize button. You can create, duplicate, rename and delete profiles. Everything is saved automatically
 
 ### Shelf
 
@@ -79,6 +91,8 @@ All settings save automatically.
 ### Privacy
 
 The camera only runs while a mirror is showing the live preview, and stops the moment you turn it off or the notch closes. Video is shown on screen only: nothing is recorded, saved or sent anywhere.
+
+The calendar widget asks for calendar access the first time you use it. Events are read on your Mac only and never sent anywhere.
 
 For the music bars, sound is analysed in memory a split second at a time and thrown away. It only runs while the bars are on screen and music is playing. Nothing is recorded, saved or sent anywhere.
 
@@ -155,6 +169,9 @@ Sources/
 │   ├── NowPlaying.swift       Reads and controls "Now Playing" from any app
 │   ├── AudioVisualizer.swift  Beat-synced bars (system audio → 4 frequency bands)
 │   ├── MusicViews.swift       Music player and the closed-notch "wings"
+│   ├── Layouts.swift          Widget options, layout profiles and saving
+│   ├── Notako.swift           Notako colours, Tako logo and note parsing
+│   ├── Widgets.swift          Clock, calendar, notes and app shortcut widgets, edit mode
 │   ├── Shelf.swift            Shelf storage: drops, thumbnails, open/reveal/copy
 │   ├── ShelfView.swift        Shelf page, tray button and drag in/out
 │   ├── LoginItem.swift        "Open at login" (macOS Login Items)
@@ -174,6 +191,7 @@ Sources/
 Support/
 ├── Info.plist             App identity and camera/audio permission messages
 ├── Sounds/                Hover and click pop sounds (built into the app)
+├── Notako/                Tako logo (SVG, built into the app)
 ├── Logo.png               Original logo artwork
 ├── AppIcon.icns           App icon (generated)
 ├── AppIcon-512.png        README logo (generated)
@@ -212,13 +230,16 @@ Pass `nil` to `RollingCounter` while data is loading. It shows a placeholder ins
 - [x] Now playing and media controls
 - [ ] Volume and brightness display
 - [x] File shelf (drag files onto the notch)
-- [ ] Calendar events
+- [x] Calendar events
+- [x] Custom widget layouts and profiles
 - [x] Launch at login
 
 ## Credits
 
 Created by **Evert Matthew Matias**.
 Contact: [fanshi.dev@gmail.com](mailto:fanshi.dev@gmail.com)
+
+The Notes widget is styled after **Notako**, a smart action tracker for iPhone and iPad. If you'd like to try it, [get Notako on the App Store](https://apps.apple.com/app/id6806778468).
 
 ## License
 

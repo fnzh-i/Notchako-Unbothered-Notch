@@ -88,7 +88,9 @@ struct NotchView: View {
                     .frame(height: model.notchSize.height)
                 Group {
                     switch model.page {
-                    case .home: HomeView(model: model, mirrorSpace: mirrorSpace).transition(.notchContent)
+                    case .home:
+                        WidgetBoard(model: model, mirrorSpace: mirrorSpace, mirrorAnchor: MirrorAnchor.tile)
+                            .transition(.notchContent)
                     case .mirror: MirrorView(model: model).transition(.notchContent)
                     case .settings: NotchSettingsView(model: model).transition(.notchContent)
                     case .shelf: ShelfView(model: model).transition(.notchContent)
@@ -153,6 +155,7 @@ private struct TopStrip: View {
             HStack(spacing: 4) {
                 NotchButton(symbol: "house", active: page == .home, help: "Home") { model.show(.home) }
                 ShelfButton(model: model)
+                CustomizeButton(model: model)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -195,52 +198,22 @@ private struct TopStrip: View {
     }
 }
 
-// MARK: - Home page
-
-private struct HomeView: View {
+/// Turns edit mode on and off. Right-click to switch layout profiles.
+private struct CustomizeButton: View {
     let model: NotchModel
-    let mirrorSpace: Namespace.ID
-
-    private var tinyMirror: Bool { model.prefs.showCameraButton && model.prefs.mirrorStyle == .tiny }
-    private var tileSize: CGFloat { NotchModel.mirrorTileSize }
 
     var body: some View {
-        // Body: the music player when something plays, otherwise the clock.
-        HStack(spacing: 14) {
-            if model.showsPlayer {
-                MusicPlayerView(model: model, artSize: min(model.size.height - model.notchSize.height - 30, 96))
-                    .transition(.notchContent)
-            } else {
-                clock.transition(.notchContent)
-                Spacer()
-            }
-            if tinyMirror && model.tinyMirrorLive {
-                // Empty slot the mirror tile pours into.
-                Color.clear.frame(width: tileSize, height: tileSize)
-                    .matchedGeometryEffect(id: MirrorAnchor.tile, in: mirrorSpace)
-                    .transition(.identity)
-            }
+        NotchButton(symbol: "rectangle.3.group", active: model.isEditing, help: "Customize") {
+            model.setEditing(!model.isEditing)
         }
-        .padding(.leading, model.showsPlayer ? 18 : 26)
-        .padding(.trailing, 14)
-        .padding(.bottom, 4)
-        .frame(maxHeight: .infinity)
-        .foregroundStyle(.white)
-    }
-
-    private var clock: some View {
-        // TimelineView only ticks while this view exists (i.e. expanded),
-        // so the clock costs nothing when the notch is closed.
-        TimelineView(.everyMinute) { ctx in
-            VStack(alignment: .leading, spacing: 2) {
-                // Times and dates are text, not counters: they roll as a
-                // whole when the minute changes, never count up from 0.
-                FluidTextTransition(ctx.date.formatted(.dateTime.hour().minute()), enterOnMount: true)
-                    .font(.system(size: 34, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                FluidText(ctx.date.formatted(.dateTime.weekday(.wide).month().day()), mode: .word)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
+        .contextMenu {
+            ForEach(model.layouts.profiles) { p in
+                Toggle(p.name, isOn: Binding(
+                    get: { p.id == model.layouts.activeID },
+                    set: { _ in
+                        if model.page != .home { model.show(.home) }
+                        model.editLayout { $0.select(p.id) }
+                    }))
             }
         }
     }

@@ -20,7 +20,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .sounds: 276
         case .notch, .alerts: 292
         case .music: 272
-        case .about: 292
+        case .about: 326
         }
     }
 }
@@ -42,6 +42,14 @@ final class NotchModel {
     let camera = CameraController()
     let nowPlaying = NowPlayingController()
     let shelf: ShelfStore
+    /// Your saved home-page layouts (widgets and profiles).
+    let layouts: LayoutStore
+    /// Arranging widgets: they wiggle and the notch stays open.
+    private(set) var isEditing = false
+    /// Typing in a note or name: the notch stays open until you click away.
+    private(set) var isTyping = false
+    /// Gives the keyboard back to the app you were using (set by the panel).
+    @ObservationIgnored var releaseKeyboard: (() -> Void)?
     /// A file is being dragged over the open notch.
     var dropTargeted = false
     /// You're dragging something out of the shelf: stay open until you let go.
@@ -76,9 +84,10 @@ final class NotchModel {
     @ObservationIgnored private var collapseWork: DispatchWorkItem?
     @ObservationIgnored private var peekWork: DispatchWorkItem?
 
-    init(prefs: Preferences, shelf: ShelfStore? = nil) {
+    init(prefs: Preferences, shelf: ShelfStore? = nil, layouts: LayoutStore? = nil) {
         self.prefs = prefs
         self.shelf = shelf ?? ShelfStore()
+        self.layouts = layouts ?? LayoutStore()
     }
 
     static let shelfHeight: CGFloat = 124
@@ -112,10 +121,9 @@ final class NotchModel {
             let width = max(notchSize.width + 300, prefs.expandedWidth)   // room for the top-strip controls
             switch page {
             case .home:
-                var body = showsPlayer ? max(prefs.expandedHeight, 118) : prefs.expandedHeight
-                // Pressing the mirror makes the notch grow to fit the live tile.
-                if tinyMirrorLive { body = max(body, Self.mirrorTileSize + 26) }
-                return CGSize(width: width, height: notchSize.height + body)
+                // The notch grows to fit your widgets (up to what fits on screen).
+                let fit = max(width, min(homeContentWidth, Self.maxWidth))
+                return CGSize(width: fit, height: notchSize.height + homeBodyHeight)
             case .mirror:
                 return CGSize(width: width, height: notchSize.height + Preferences.mirrorHeight)
             case .settings:
@@ -124,6 +132,89 @@ final class NotchModel {
                 return CGSize(width: width, height: notchSize.height + Self.shelfHeight)
             }
         }
+    }
+
+    // MARK: Widgets
+
+    static let widgetSpacing: CGFloat = 10
+    static let editBarHeight: CGFloat = 30
+    static let editBarGap: CGFloat = 10
+    /// Widest the open notch gets (the window is 760 wide, minus the ears).
+    static let maxWidth: CGFloat = 730
+
+    /// Widgets on the home page right now. Now Playing hides when nothing
+    /// plays, except while you're arranging.
+    var homeWidgets: [WidgetConfig] {
+        layouts.widgets.filter { $0.kind != .music || showsPlayer || isEditing }
+    }
+
+    private var widgetsWidth: CGFloat {
+        let ws = homeWidgets.map(\.width)
+        return ws.reduce(0, +) + CGFloat(max(ws.count - 1, 0)) * Self.widgetSpacing
+    }
+
+    private var mirrorSlotWidth: CGFloat {
+        tinyMirrorLive ? Self.mirrorTileSize + Self.widgetSpacing : 0
+    }
+
+    /// Width the home page would like, edge gaps included.
+    var homeContentWidth: CGFloat {
+        max(widgetsWidth, homeWidgets.isEmpty ? 200 : 0) + mirrorSlotWidth + 2 * Self.edgeInset
+    }
+
+    /// Widgets shrink a little if they don't all fit.
+    var widgetScale: CGFloat {
+        let available = size.width - 2 * Self.edgeInset - mirrorSlotWidth
+        return widgetsWidth > available && widgetsWidth > 0 ? max(available / widgetsWidth, 0.5) : 1
+    }
+
+    private var homeBodyHeight: CGFloat {
+        var body = max(prefs.expandedHeight, 118)
+        if homeWidgets.contains(where: { $0.size == .large }) { body = max(body, 150) }
+        // Pressing the mirror makes the notch grow to fit the live tile.
+        if tinyMirrorLive { body = max(body, Self.mirrorTileSize + 4 + Self.edgeInset) }
+        if isEditing { body += Self.editBarHeight + Self.editBarGap }
+        return body
+    }
+
+    /// Height of the widget row (the notch body minus the edge gaps).
+    var widgetRowHeight: CGFloat {
+        homeBodyHeight - 4 - Self.edgeInset - (isEditing ? Self.editBarHeight + Self.editBarGap : 0)
+    }
+
+    func canAddWidget(_ kind: WidgetKind) -> Bool {
+        guard layouts.canAdd(kind) else { return false }
+        let w = WidgetConfig(kind: kind).width
+        return homeContentWidth + w + Self.widgetSpacing <= Self.maxWidth
+    }
+
+    /// Changes the layout with the liquid spring, so the notch flows to its new size.
+    func editLayout(_ change: (LayoutStore) -> Void) {
+        morph(openAnimation) { change(layouts) }
+    }
+
+    func setEditing(_ on: Bool) {
+        guard on != isEditing else { return }
+        if on && page != .home { show(.home) }
+        morph(openAnimation) { isEditing = on }
+        if !on {
+            releaseKeyboard?()
+            if !isHovering && state == .expanded { scheduleCollapse(after: prefs.closeDelay) }
+        }
+    }
+
+    func setTyping(_ on: Bool) {
+        isTyping = on
+        if !on && !isHovering && !isEditing && state == .expanded { scheduleCollapse(after: prefs.closeDelay) }
+    }
+
+    /// Settings, arranging and typing keep the notch open when the mouse leaves.
+    var isSticky: Bool { page == .settings || isEditing || isTyping }
+
+    /// You clicked somewhere else on screen.
+    func clickedOutside() {
+        guard state == .expanded, isSticky else { return }
+        collapseNow()
     }
 
     /// Small outward "ears" at the top corners that blend into the menu bar.
@@ -185,8 +276,8 @@ final class NotchModel {
         isHovering = false
         openWork?.cancel(); openWork = nil
         if draggingOut { return }       // closes after you drop it somewhere
-        // Settings stay open until you close them or click elsewhere.
-        guard state == .expanded, page != .settings, collapseWork == nil else { return }
+        // Settings, arranging and typing stay open until you click elsewhere.
+        guard state == .expanded, !isSticky, collapseWork == nil else { return }
         scheduleCollapse(after: prefs.closeDelay)
     }
 
@@ -204,7 +295,10 @@ final class NotchModel {
             state = isPeeking ? .peek : .collapsed
             page = .home
             tinyMirrorLive = false      // camera is never left on after closing
+            isEditing = false
+            isTyping = false
         }
+        releaseKeyboard?()
     }
 
     private func scheduleCollapse(after delay: Double) {
@@ -228,7 +322,10 @@ final class NotchModel {
     func show(_ page: ExpandedPage) {
         morph(openAnimation) {
             self.page = page
-            if page != .home { tinyMirrorLive = false }   // camera off when you leave home
+            if page != .home {
+                tinyMirrorLive = false     // camera off when you leave home
+                isEditing = false
+            }
         }
     }
 

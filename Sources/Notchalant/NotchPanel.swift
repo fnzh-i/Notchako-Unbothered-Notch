@@ -15,8 +15,11 @@ final class NotchPanel: NSPanel {
         isMovable = false
         ignoresMouseEvents = true   // clicks pass through until you hover the notch
         isReleasedWhenClosed = false
+        // Only takes the keyboard when you click into a text box (notes, names),
+        // never for plain buttons, so your other app keeps its typing focus.
+        becomesKeyOnlyIfNeeded = true
     }
-    override var canBecomeKey: Bool { false }
+    override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 }
 
@@ -49,6 +52,7 @@ final class NotchPanelController {
         panel.contentView = host
         reposition()
         panel.orderFrontRegardless()
+        model.releaseKeyboard = { [weak self] in self?.releaseKeyboard() }
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -115,8 +119,16 @@ final class NotchPanelController {
     }
 
     private func clickedOutside() {
-        guard model.page == .settings, !hotRect().contains(NSEvent.mouseLocation) else { return }
-        model.closeSettings()
+        guard model.isSticky, !hotRect().contains(NSEvent.mouseLocation) else { return }
+        model.clickedOutside()
+    }
+
+    /// If you typed in the notch, hand the keyboard back to the app in front.
+    private func releaseKeyboard() {
+        guard panel.isKeyWindow else { return }
+        panel.makeFirstResponder(nil)
+        panel.orderOut(nil)
+        panel.orderFrontRegardless()
     }
 
     private func mouseUp() {
@@ -128,7 +140,7 @@ final class NotchPanelController {
     private func mouseMoved(dragging: Bool = false) {
         let p = NSEvent.mouseLocation
         // Cheap early exit: ignore anything far from the top of the screen.
-        if !isHovering && p.y < topY - 60 && model.page != .settings { return }
+        if !isHovering && p.y < topY - 60 && !model.isSticky { return }
 
         let inside = hotRect().contains(p)
         // Dragging a file onto the notch opens the shelf.

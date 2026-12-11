@@ -24,6 +24,10 @@
 	<true/>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Notchalant listens to your Mac's sound so the music bars bounce to the beat. Nothing is recorded or saved.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Notchalant shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Notchalant shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Notchalant uses your camera only to show a live mirror in the notch. Nothing is recorded or saved.</string>
 	<key>NSHumanReadableCopyright</key>
