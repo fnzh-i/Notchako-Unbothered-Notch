@@ -102,6 +102,17 @@ import Testing
         #expect(model.tinyMirrorLive == false)
     }
 
+    @Test func pressingTheMirrorGrowsTheNotch() {
+        let model = NotchModel(prefs: Preferences(store: freshStore()))
+        model.hoverBegan()
+        let closed = model.size
+        model.setMirrorOpen(true)
+        #expect(model.size.height > closed.height)
+        #expect(model.size.height >= model.notchSize.height + NotchModel.mirrorTileSize)
+        model.setMirrorOpen(false)
+        #expect(model.size == closed)
+    }
+
     @Test func logoIsBuiltIntoTheApp() {
         #expect(AppInfo.logo != nil)
     }

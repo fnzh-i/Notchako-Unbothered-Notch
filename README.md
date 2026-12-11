@@ -26,7 +26,7 @@ Hover over the notch and it flows open: mid-motion it takes the shape of the sha
 | **Peek** | Slides out sideways when you plug in your charger |
 | **Music (closed)** | While music plays, the notch grows small "wings": album art on the left, bouncing bars on the right |
 | **Expanded** (on hover) | Clock, date and battery, plus mirror, settings and quit buttons. When music is playing, a music player replaces the clock |
-| **Mirror** | A live camera preview, so you can check yourself before a call. By default it's a tiny round tile on the home page (click it to turn the camera on); you can switch to a full-size mirror instead |
+| **Mirror** | A live camera preview, so you can check yourself before a call. By default a camera icon sits next to the gear; click it and the notch grows while the button pours down into a live mirror tile (press the slashed camera next to the gear to turn it off); you can switch to a full-size mirror instead |
 
 ### Music player
 

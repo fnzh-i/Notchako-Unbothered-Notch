@@ -129,6 +129,10 @@ private struct PeekView: View {
 
 private struct HomeView: View {
     let model: NotchModel
+    @Namespace private var mirrorSpace
+
+    private var tinyMirror: Bool { model.prefs.showCameraButton && model.prefs.mirrorStyle == .tiny }
+    private var tileSize: CGFloat { NotchModel.mirrorTileSize }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -142,8 +146,28 @@ private struct HomeView: View {
                 Color.clear.frame(width: model.notchSize.width)   // the hardware notch
 
                 HStack(spacing: 4) {
-                    if model.prefs.showCameraButton && model.prefs.mirrorStyle == .full {
-                        NotchButton(symbol: "web.camera", help: "Mirror", plain: true) { model.show(.mirror) }
+                    if tinyMirror {
+                        // Where the camera button lives. The button itself is the
+                        // floating blob below, so it can travel to the tile.
+                        Color.clear.frame(width: 28, height: 28)
+                            .matchedGeometryEffect(id: MirrorAnchor.button, in: mirrorSpace)
+                            .overlay {
+                                // While the mirror is open, its off switch sits up here.
+                                if model.tinyMirrorLive {
+                                    NotchButton(help: "Turn off camera", plain: true,
+                                                action: { model.setMirrorOpen(false) }) {
+                                        MirrorGlyph(size: 17, off: true)
+                                    }
+                                    .transition(.asymmetric(
+                                        insertion: .scale(scale: 0.4).combined(with: .opacity)
+                                            .animation(.spring(response: 0.3, dampingFraction: 0.6).delay(0.2)),
+                                        removal: .opacity.animation(.easeOut(duration: 0.06))))
+                                }
+                            }
+                    } else if model.prefs.showCameraButton {
+                        NotchButton(help: "Mirror", plain: true, action: { model.show(.mirror) }) {
+                            MirrorGlyph(size: 16)
+                        }
                     }
                     NotchButton(symbol: "gearshape", help: "Settings", plain: true) { model.openSettings() }
                     if let b = model.battery {
@@ -164,14 +188,24 @@ private struct HomeView: View {
                     clock.transition(.notchContent)
                     Spacer()
                 }
-                if model.prefs.showCameraButton && model.prefs.mirrorStyle == .tiny {
-                    TinyMirror(model: model, size: min(model.prefs.expandedHeight - 18, 124))
+                if tinyMirror && model.tinyMirrorLive {
+                    // Empty slot the mirror tile pours into.
+                    Color.clear.frame(width: tileSize, height: tileSize)
+                        .matchedGeometryEffect(id: MirrorAnchor.tile, in: mirrorSpace)
+                        .transition(.identity)
                 }
             }
             .padding(.leading, model.showsPlayer ? 18 : 26)
             .padding(.trailing, 14)
             .padding(.bottom, 4)
             .frame(maxHeight: .infinity)
+        }
+        .overlay(alignment: .topLeading) {
+            if tinyMirror {
+                MirrorBlob(model: model, tileSize: tileSize)
+                    .matchedGeometryEffect(id: model.tinyMirrorLive ? MirrorAnchor.tile : MirrorAnchor.button,
+                                           in: mirrorSpace, isSource: false)
+            }
         }
         .foregroundStyle(.white)
     }
@@ -194,65 +228,100 @@ private struct HomeView: View {
     }
 }
 
-// MARK: - Tiny mirror tile
+// MARK: - Tiny mirror (button that pours into a tile)
 
-/// A small live mirror on the home page. Shows "Mirror" until you click it;
-/// the camera only runs while the live preview is showing.
-private struct TinyMirror: View {
+private enum MirrorAnchor: Hashable { case button, tile }
+
+/// Squash and stretch while the blob travels.
+private struct BlobWobble {
+    var x: CGFloat = 1
+    var y: CGFloat = 1
+}
+
+/// One view that is the camera button in the top strip and, when pressed,
+/// flows down into the live mirror tile (and back). The camera only runs
+/// while it is a tile.
+private struct MirrorBlob: View {
     let model: NotchModel
-    let size: CGFloat
+    let tileSize: CGFloat
     @State private var hovering = false
+    @State private var pulse = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: model.prefs.mirrorShape.cornerRadius(size),
-                                     style: model.prefs.mirrorShape.style)
+        let open = model.tinyMirrorLive
         let camera = model.camera
-        ZStack {
-            if model.tinyMirrorLive {
-                Group {
-                    switch camera.status {
-                    case .denied:
-                        label("video.slash", "Allow camera")
-                    case .unavailable:
-                        label("video.slash", "No camera")
-                    default:
-                        CameraPreview(session: camera.session, isRunning: camera.status == .running)
-                            .scaleEffect(x: model.prefs.mirrorFlip ? -1 : 1, y: 1)
-                            .overlay {
-                                if camera.status != .running { ProgressView().controlSize(.small) }
-                            }
+        let radius = open ? model.prefs.mirrorShape.cornerRadius(tileSize) : 14
+        let shape = RoundedRectangle(cornerRadius: radius, style: model.prefs.mirrorShape.style)
+
+        KeyframeAnimator(initialValue: BlobWobble(), trigger: pulse) { wobble in
+            ZStack {
+                if open {
+                    Group {
+                        switch camera.status {
+                        case .denied: label("Allow camera")
+                        case .unavailable: label("No camera")
+                        default:
+                            CameraPreview(session: camera.session, isRunning: camera.status == .running)
+                                .scaleEffect(x: model.prefs.mirrorFlip ? -1 : 1, y: 1)
+                                .overlay {
+                                    if camera.status != .running { ProgressView().controlSize(.small) }
+                                }
+                        }
                     }
+                    // The picture fades in once the liquid has mostly arrived.
+                    .transition(.asymmetric(
+                        insertion: .opacity.animation(.easeOut(duration: 0.25).delay(0.18)),
+                        removal: .opacity.animation(.easeOut(duration: 0.08))))
+                    .onAppear { camera.start() }
+                    .onDisappear { camera.stop() }
+                } else {
+                    MirrorGlyph(size: 16)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .transition(.asymmetric(
+                            insertion: .opacity.animation(.easeOut(duration: 0.2).delay(0.2)),
+                            removal: .opacity.animation(.easeOut(duration: 0.06))))
                 }
-                .transition(.opacity.combined(with: .scale(scale: 1.08)))
-                .onAppear { camera.start() }
-                .onDisappear { camera.stop() }
-            } else {
-                label("web.camera", "Mirror")
-                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.white.opacity(open ? (hovering ? 0.12 : 0.08) : (hovering ? 0.2 : 0)))
+            .clipShape(shape)
+            .overlay(shape.stroke(.white.opacity(open ? 0.1 : 0), lineWidth: 1))
+            .contentShape(shape)
+            .scaleEffect(x: wobble.x, y: wobble.y, anchor: open ? .top : .center)
+        } keyframes: { _ in
+            // Opening: stretch tall as it drips down, then bounce wide and settle.
+            // Closing: squeeze thin as it's sucked back up.
+            KeyframeTrack(\.x) {
+                CubicKeyframe(open ? 0.86 : 0.8, duration: 0.14)
+                SpringKeyframe(open ? 1.06 : 1.05, duration: 0.2, spring: .snappy)
+                SpringKeyframe(1, duration: 0.5, spring: .bouncy)
+            }
+            KeyframeTrack(\.y) {
+                CubicKeyframe(open ? 1.14 : 1.12, duration: 0.14)
+                SpringKeyframe(open ? 0.95 : 0.96, duration: 0.2, spring: .snappy)
+                SpringKeyframe(1, duration: 0.5, spring: .bouncy)
             }
         }
-        .frame(width: size, height: size)
-        .background(Color.white.opacity(hovering ? 0.12 : 0.08))
-        .clipShape(shape)
-        .overlay(shape.stroke(.white.opacity(0.1), lineWidth: 1))
-        .contentShape(shape)
-        .scaleEffect(hovering ? 1.03 : 1)
         .onHover { hovering = $0 }
         .onTapGesture {
-            if camera.status == .denied && model.tinyMirrorLive {
-                CameraController.openPrivacySettings()
-                return
-            }
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) { model.tinyMirrorLive.toggle() }
+            // Open it by tapping; turn it off with the off button in the top strip.
+            if !open { toggle() } else if camera.status == .denied { CameraController.openPrivacySettings() }
         }
         .animation(.spring(response: 0.45, dampingFraction: 0.75), value: model.prefs.mirrorShape)
         .animation(.easeOut(duration: 0.15), value: hovering)
-        .help(model.tinyMirrorLive ? "Turn off mirror" : "Turn on mirror")
+        .help(open ? "" : "Mirror")
     }
 
-    private func label(_ symbol: String, _ text: String) -> some View {
+    private func toggle() {
+        let open = model.tinyMirrorLive
+        if !reduceMotion { pulse += 1 }
+        model.setMirrorOpen(!open)
+    }
+
+    private func label(_ text: String) -> some View {
         VStack(spacing: 6) {
-            Image(systemName: symbol).font(.system(size: size * 0.26, weight: .medium))
+            MirrorGlyph(size: tileSize * 0.3, off: true)
             Text(text).font(.system(size: 12, weight: .medium, design: .rounded))
         }
         .foregroundStyle(.white.opacity(0.6))
@@ -270,10 +339,10 @@ private struct MirrorView: View {
             Group {
                 switch camera.status {
                 case .denied:
-                    message("Camera access is off", icon: "video.slash.fill",
+                    message("Camera access is off",
                             button: "Open Privacy Settings") { CameraController.openPrivacySettings() }
                 case .unavailable:
-                    message("No camera found", icon: "video.slash.fill", button: nil) {}
+                    message("No camera found", button: nil) {}
                 default:
                     CameraPreview(session: camera.session, isRunning: camera.status == .running)
                         .scaleEffect(x: model.prefs.mirrorFlip ? -1 : 1, y: 1)
@@ -296,9 +365,9 @@ private struct MirrorView: View {
         .onDisappear { camera.stop() }   // camera light goes off as soon as you leave
     }
 
-    private func message(_ text: String, icon: String, button: String?, action: @escaping () -> Void) -> some View {
+    private func message(_ text: String, button: String?, action: @escaping () -> Void) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: icon).font(.system(size: 22))
+            MirrorGlyph(size: 24, off: true)
             Text(text).font(.system(size: 13, weight: .semibold))
             if let button {
                 Button(button, action: action).controlSize(.small)
@@ -310,17 +379,64 @@ private struct MirrorView: View {
 
 // MARK: - Small pieces
 
-struct NotchButton: View {
-    let symbol: String
+extension NotchButton where Icon == Image {
+    init(symbol: String, help: String, plain: Bool = false, action: @escaping () -> Void) {
+        self.init(help: help, plain: plain, action: action) { Image(systemName: symbol) }
+    }
+}
+
+/// The mirror's camera icon. `off` adds a slash, cut cleanly through the camera.
+struct MirrorGlyph: View {
+    var size: CGFloat = 16
+    var off = false
+
+    var body: some View {
+        let lw = max(1.4, size * 0.09)
+        Image(systemName: "camera")
+            .resizable()
+            .scaledToFit()
+            .fontWeight(.semibold)
+            .frame(width: size, height: size)
+            .mask {
+                Canvas { ctx, s in
+                    ctx.fill(Path(CGRect(origin: .zero, size: s)), with: .color(.black))
+                    if off {
+                        // Cut a thin gap around the slash so it reads clearly.
+                        ctx.blendMode = .clear
+                        ctx.stroke(slash(s), with: .color(.black),
+                                   style: StrokeStyle(lineWidth: lw * 2.8, lineCap: .round))
+                    }
+                }
+            }
+            .overlay {
+                if off {
+                    Canvas { ctx, s in
+                        ctx.stroke(slash(s), with: .foreground, style: StrokeStyle(lineWidth: lw, lineCap: .round))
+                    }
+                }
+            }
+            .frame(width: size, height: size)
+    }
+
+    private func slash(_ s: CGSize) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: s.width * 0.12, y: s.height * 0.1))
+        p.addLine(to: CGPoint(x: s.width * 0.88, y: s.height * 0.9))
+        return p
+    }
+}
+
+struct NotchButton<Icon: View>: View {
     let help: String
     /// Plain = icon only, with a highlight on hover (used in the top strip).
     var plain = false
     let action: () -> Void
+    @ViewBuilder let icon: Icon
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
+            icon
                 .font(.system(size: plain ? 14 : 12, weight: plain ? .semibold : .bold))
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(.white.opacity(hovering ? 0.2 : (plain ? 0 : 0.1))))

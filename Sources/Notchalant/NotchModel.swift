@@ -101,7 +101,9 @@ final class NotchModel {
             let width = max(notchSize.width + 300, prefs.expandedWidth)   // room for the top-strip controls
             switch page {
             case .home:
-                let body = showsPlayer ? max(prefs.expandedHeight, 118) : prefs.expandedHeight
+                var body = showsPlayer ? max(prefs.expandedHeight, 118) : prefs.expandedHeight
+                // Pressing the mirror makes the notch grow to fit the live tile.
+                if tinyMirrorLive { body = max(body, Self.mirrorTileSize + 26) }
                 return CGSize(width: width, height: notchSize.height + body)
             case .mirror:
                 return CGSize(width: width, height: notchSize.height + Preferences.mirrorHeight)
@@ -187,6 +189,15 @@ final class NotchModel {
         }
         collapseWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Size of the live mirror tile on the home page.
+    static let mirrorTileSize: CGFloat = 150
+
+    /// Opens or closes the tiny mirror; the notch grows or shrinks to fit it.
+    func setMirrorOpen(_ open: Bool) {
+        guard open != tinyMirrorLive else { return }
+        morph(open ? openAnimation : closeAnimation) { tinyMirrorLive = open }
     }
 
     func show(_ page: ExpandedPage) {

@@ -96,6 +96,11 @@ enum DevTools {
             save(NotchView(model: home).frame(width: 760, height: 200).background(Color(white: 0.3)), "home_mirror_\(shape.rawValue)", to: dir)
         }
 
+        // Mirror icons, big, to check the drawing.
+        save(HStack(spacing: 30) {
+            MirrorGlyph(size: 16); MirrorGlyph(size: 64); MirrorGlyph(size: 64, off: true)
+        }.foregroundStyle(.white).padding(30).background(.black), "mirror_icons", to: dir)
+
         // Music: player on the home page, and the "wings" while closed.
         let music = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchalant.snapshot.music")!))
         music.startMusicPreview(NowPlayingInfo(
