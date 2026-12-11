@@ -2,15 +2,19 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Notchalant</string>
+	<key>CFBundleExecutable</key>
+	<string>Notchalant</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.fnzh-i.Notchalant</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Notchalant</string>
-	<key>CFBundleDisplayName</key>
-	<string>Notchalant</string>
-	<key>CFBundleExecutable</key>
 	<string>Notchalant</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
@@ -18,10 +22,16 @@
 	<string>1.0.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Notchalant shows the song playing in Apple Music or Spotify and lets you play, pause and skip from the notch. Nothing else is read or sent anywhere.</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Notchalant listens to your Mac's sound so the music bars bounce to the beat. Nothing is recorded or saved.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>

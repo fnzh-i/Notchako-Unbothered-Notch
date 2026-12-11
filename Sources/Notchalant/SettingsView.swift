@@ -159,7 +159,7 @@ private struct MusicPane: View {
         if let info = model.nowPlaying.info {
             return (info.playing ? "Playing: " : "Paused: ") + info.title
         }
-        return "Works with Spotify, Apple Music, browsers and more. \"Live audio\" makes the bars follow the beat."
+        return model.nowPlaying.supportedApps + " \"Live audio\" makes the bars follow the beat."
     }
 }
 

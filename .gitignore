@@ -27,3 +27,11 @@ build/
 # Local secrets / env
 .env
 .env.*
+
+# Apple signing files: never commit these (the repo is public)
+*.provisionprofile
+*.mobileprovision
+*.p12
+*.cer
+*.certSigningRequest
+AuthKey_*.p8

@@ -82,10 +82,38 @@ enum NowPlayingParser {
         default: 1
         }
     }
+
+    /// Spotify only knows repeat on/off, so it toggles between off and playlist.
+    static func nextRepeatMode(for info: NowPlayingInfo) -> Int {
+        if info.bundleID == ScriptedPlayer.spotify.bundleID { return (info.repeatMode ?? 1) == 1 ? 3 : 1 }
+        return nextRepeatMode(after: info.repeatMode)
+    }
 }
 
-/// Talks to the bundled mediaremote-adapter, which runs inside Apple's own
-/// /usr/bin/perl so it is allowed to read and control system "Now Playing".
+/// A single thing you can ask the music app to do.
+enum PlayerCommand: Equatable {
+    case togglePlayPause, next, previous
+    case seek(Double)
+    case shuffle(Bool)
+    /// 1 = off, 2 = one song, 3 = whole playlist (MediaRemote numbering).
+    case repeatMode(Int)
+}
+
+/// Where Now Playing comes from. The GitHub build reads every app through
+/// the bundled MediaRemote adapter; the Mac App Store build talks to Apple
+/// Music and Spotify through Apple Events (public API, allowed in the sandbox).
+@MainActor
+protocol NowPlayingSource: AnyObject {
+    var isAvailable: Bool { get }
+    /// Which apps this source can follow, shown in Settings.
+    var supportedApps: String { get }
+    /// `update` gets the latest info, plus new artwork bytes when the artwork changed.
+    func start(_ update: @escaping @MainActor (NowPlayingInfo?, Data?) -> Void)
+    func stop()
+    func send(_ command: PlayerCommand, current: NowPlayingInfo?)
+}
+
+/// What's playing, for the notch. Works the same whichever source feeds it.
 @Observable
 @MainActor
 final class NowPlayingController {
@@ -93,64 +121,39 @@ final class NowPlayingController {
     private(set) var artwork: NSImage?
     private(set) var artworkAccent: Color?
     private(set) var appIcon: NSImage?
-    /// False when the helper files can't be found (e.g. a plain `swift build`).
-    let isAvailable = NowPlayingController.resources != nil
 
+    @ObservationIgnored private let source: NowPlayingSource
     @ObservationIgnored var onChange: (() -> Void)?
-    @ObservationIgnored private var process: Process?
-    @ObservationIgnored private var wanted = false
-    @ObservationIgnored private let parser = StreamParser()
+
+    var isAvailable: Bool { source.isAvailable }
+    var supportedApps: String { source.supportedApps }
+
+    init(source: NowPlayingSource? = nil) {
+        self.source = source ?? Self.defaultSource()
+    }
+
+    static func defaultSource() -> NowPlayingSource {
+        #if APPSTORE
+        ScriptedNowPlaying()
+        #else
+        AdapterNowPlaying()
+        #endif
+    }
 
     // MARK: Lifecycle
 
     func start() {
-        wanted = true
-        launch()
+        source.start { [weak self] info, artworkData in self?.apply(info, artworkData: artworkData) }
     }
 
     func stop() {
-        wanted = false
-        process?.terminate()
-        process = nil
+        source.stop()
         if info != nil {
             info = nil
+            artwork = nil
+            artworkAccent = nil
             onChange?()
         }
-    }
-
-    private func launch() {
-        guard wanted, process == nil, let r = Self.resources else { return }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        p.arguments = [r.script.path, r.framework.path, "stream", "--micros", "--debounce=50"]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        let parser = self.parser
-        parser.reset()
-        parser.onUpdate = { [weak self] info, artworkData in
-            DispatchQueue.main.async { self?.apply(info, artworkData: artworkData) }
-        }
-        pipe.fileHandleForReading.readabilityHandler = { handle in
-            let data = handle.availableData
-            if data.isEmpty { handle.readabilityHandler = nil } else { parser.feed(data) }
-        }
-        p.terminationHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.processEnded() }
-        }
-        do {
-            try p.run()
-            process = p
-        } catch {
-            process = nil
-        }
-    }
-
-    private func processEnded() {
-        process = nil
-        guard wanted else { return }
-        // The helper stopped unexpectedly: try again shortly.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.launch() }
     }
 
     private func apply(_ newInfo: NowPlayingInfo?, artworkData: Data?) {
@@ -180,9 +183,10 @@ final class NowPlayingController {
         onChange?()
     }
 
-    // MARK: Controls (optimistic: the UI updates instantly, the stream confirms)
+    // MARK: Controls (optimistic: the UI updates instantly, the source confirms)
 
     func togglePlayPause() {
+        let before = info
         if let current = info {
             var updated = current
             updated.elapsed = current.elapsed(at: .now)
@@ -191,64 +195,31 @@ final class NowPlayingController {
             info = updated
             onChange?()
         }
-        run(["send", "2"])
+        source.send(.togglePlayPause, current: before)
     }
 
-    func nextTrack() { run(["send", "4"]) }
-    func previousTrack() { run(["send", "5"]) }
+    func nextTrack() { source.send(.next, current: info) }
+    func previousTrack() { source.send(.previous, current: info) }
 
     func seek(to seconds: Double) {
         info?.elapsed = seconds
         info?.timestamp = .now
-        run(["seek", "\(Int(seconds * 1_000_000))"])
+        source.send(.seek(seconds), current: info)
     }
 
     func toggleShuffle() {
         let on = !(info?.shuffleOn ?? false)
         info?.shuffleMode = on ? 3 : 1
-        run(["shuffle", on ? "3" : "1"])
+        source.send(.shuffle(on), current: info)
     }
 
     func cycleRepeat() {
-        let next = NowPlayingParser.nextRepeatMode(after: info?.repeatMode)
+        let next = info.map(NowPlayingParser.nextRepeatMode(for:)) ?? 3
         info?.repeatMode = next
-        run(["repeat", "\(next)"])
-    }
-
-    private func run(_ arguments: [String]) {
-        guard let r = Self.resources else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-            p.arguments = [r.script.path, r.framework.path] + arguments
-            p.standardOutput = FileHandle.nullDevice
-            p.standardError = FileHandle.nullDevice
-            try? p.run()
-            p.waitUntilExit()
-        }
+        source.send(.repeatMode(next), current: info)
     }
 
     // MARK: Helpers
-
-    /// Finds the adapter inside Notchalant.app, or in the project folder when
-    /// running a development build.
-    static let resources: (script: URL, framework: URL)? = {
-        let fm = FileManager.default
-        var candidates: [(URL, URL)] = []
-        if let res = Bundle.main.resourceURL, let fw = Bundle.main.privateFrameworksURL {
-            candidates.append((res.appendingPathComponent("mediaremote-adapter.pl"),
-                               fw.appendingPathComponent("MediaRemoteAdapter.framework")))
-        }
-        var dir = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent()
-        for _ in 0..<6 {
-            guard let d = dir else { break }
-            candidates.append((d.appendingPathComponent("Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl"),
-                               d.appendingPathComponent("build/MediaRemoteAdapter.framework")))
-            dir = d.deletingLastPathComponent()
-        }
-        return candidates.first { fm.fileExists(atPath: $0.0.path) && fm.fileExists(atPath: $0.1.path) }
-            .map { (script: $0.0, framework: $0.1) }
-    }()
 
     /// The artwork's main colour, brightened so it reads well on black.
     static func accent(of image: NSImage) -> Color? {
@@ -266,42 +237,5 @@ final class NowPlayingController {
         c.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
         if s < 0.12 { return nil }               // grey artwork: keep white
         return Color(hue: h, saturation: min(max(s, 0.45), 0.75), brightness: max(b, 0.9))
-    }
-}
-
-/// Parses the stream off the main thread (artwork can be hundreds of KB).
-private final class StreamParser: @unchecked Sendable {
-    var onUpdate: ((NowPlayingInfo?, Data?) -> Void)?
-    private let queue = DispatchQueue(label: "notchalant.nowplaying")
-    private var buffer = Data()
-    private var state: [String: Any] = [:]
-    private var lastArtwork: String?
-
-    func reset() {
-        queue.async { [self] in
-            buffer.removeAll()
-            state.removeAll()
-            lastArtwork = nil
-        }
-    }
-
-    func feed(_ data: Data) {
-        queue.async { [self] in
-            buffer.append(data)
-            while let newline = buffer.firstIndex(of: 0x0A) {
-                let line = buffer[buffer.startIndex..<newline]
-                buffer.removeSubrange(buffer.startIndex...newline)
-                guard NowPlayingParser.merge(&state, line: Data(line)) else { continue }
-                let info = NowPlayingParser.info(from: state)
-                // Only decode artwork when it actually changed.
-                var artwork: Data?
-                let encoded = state["artworkData"] as? String
-                if encoded != lastArtwork {
-                    lastArtwork = encoded
-                    artwork = encoded.flatMap { Data(base64Encoded: $0) }
-                }
-                onUpdate?(info, artwork)
-            }
-        }
     }
 }
