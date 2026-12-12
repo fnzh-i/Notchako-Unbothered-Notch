@@ -1,0 +1,24 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+  A00000000000000000000001 = {isa = PBXProject; attributes = {LastUpgradeCheck = 2700;}; buildConfigurationList = A00000000000000000000002; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = A00000000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (A00000000000000000000004); };
+  A00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000011, A00000000000000000000012, A00000000000000000000013, A00000000000000000000014); defaultConfigurationIsVisible = 0; defaultConfigurationName = "Release-AppStore";};
+  A00000000000000000000003 = {isa = PBXGroup; children = (A00000000000000000000005, A00000000000000000000006); sourceTree = "<group>";};
+  A00000000000000000000004 = {isa = PBXLegacyTarget; buildArgumentsString = "\"$(PROJECT_DIR)/scripts/xcode-build.sh\" \"$(NOTCHAKO_EDITION)\" \"$(CONFIGURATION)\""; buildConfigurationList = A00000000000000000000007; buildPhases = (); buildToolPath = /bin/bash; buildWorkingDirectory = "$(PROJECT_DIR)"; dependencies = (); name = Notchako; passBuildSettingsInEnvironment = 1; productName = Notchako;};
+  A00000000000000000000005 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Configuration/AppStore.xcconfig; sourceTree = SOURCE_ROOT;};
+  A00000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Configuration/Direct.xcconfig; sourceTree = SOURCE_ROOT;};
+  A00000000000000000000007 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000021, A00000000000000000000022, A00000000000000000000023, A00000000000000000000024); defaultConfigurationIsVisible = 0; defaultConfigurationName = "Release-AppStore";};
+  A00000000000000000000011 = {isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000005; buildSettings = {}; name = "Debug-AppStore";};
+  A00000000000000000000012 = {isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000005; buildSettings = {}; name = "Release-AppStore";};
+  A00000000000000000000013 = {isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000006; buildSettings = {}; name = "Debug-Direct";};
+  A00000000000000000000014 = {isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000006; buildSettings = {}; name = "Release-Direct";};
+  A00000000000000000000021 = {isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000005; buildSettings = {}; name = "Debug-AppStore";};
+  A00000000000000000000022 = {isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000005; buildSettings = {}; name = "Release-AppStore";};
+  A00000000000000000000023 = {isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000006; buildSettings = {}; name = "Debug-Direct";};
+  A00000000000000000000024 = {isa = XCBuildConfiguration; baseConfigurationReference = A00000000000000000000006; buildSettings = {}; name = "Release-Direct";};
+ };
+ rootObject = A00000000000000000000001;
+}

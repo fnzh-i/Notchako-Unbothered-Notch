@@ -12,18 +12,52 @@ final class CameraController {
     enum Status { case idle, starting, running, denied, unavailable }
 
     private(set) var status: Status = .idle
-    @ObservationIgnored private let worker = CameraWorker()
+    @ObservationIgnored private let worker: any MirrorCaptureWorker
+    @ObservationIgnored private let authorization: () -> AVAuthorizationStatus
+    @ObservationIgnored private let requestAccess: (@escaping @Sendable (Bool) -> Void) -> Void
+    @ObservationIgnored private var generation = 0
+    #if DIRECT_DISTRIBUTION
+    @ObservationIgnored var beforeStart: (() async -> Void)?
+    #endif
     var session: AVCaptureSession { worker.session }
 
+    init(worker: any MirrorCaptureWorker = CameraWorker(),
+         authorization: @escaping () -> AVAuthorizationStatus = { AVCaptureDevice.authorizationStatus(for: .video) },
+         requestAccess: @escaping (@escaping @Sendable (Bool) -> Void) -> Void = {
+             AVCaptureDevice.requestAccess(for: .video, completionHandler: $0)
+         }) {
+        self.worker = worker
+        self.authorization = authorization
+        self.requestAccess = requestAccess
+    }
+
     func start() {
-        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        guard status != .starting && status != .running else { return }
+        generation += 1
+        let request = generation
+        status = .starting
+        #if DIRECT_DISTRIBUTION
+        Task { [weak self] in
+            guard let self else { return }
+            await self.beforeStart?()
+            guard self.generation == request else { return }
+            self.authorize(request: request)
+        }
+        #else
+        authorize(request: request)
+        #endif
+    }
+
+    private func authorize(request: Int) {
+        switch authorization() {
         case .authorized:
-            run()
+            run(request: request)
         case .notDetermined:
             status = .starting
-            AVCaptureDevice.requestAccess(for: .video) { granted in
+            requestAccess { [weak self] granted in
                 Task { @MainActor in
-                    if granted { self.run() } else { self.status = .denied }
+                    guard let self, self.generation == request else { return }
+                    if granted { self.run(request: request) } else { self.status = .denied }
                 }
             }
         default:
@@ -32,16 +66,25 @@ final class CameraController {
     }
 
     func stop() {
+        generation += 1
         worker.stop()
         if status == .running || status == .starting { status = .idle }
     }
 
-    private func run() {
+    func stopAndWait() async {
+        generation += 1
+        if status == .running || status == .starting { status = .idle }
+        await withCheckedContinuation { continuation in
+            worker.stop { continuation.resume() }
+        }
+    }
+
+    private func run(request: Int) {
         status = .starting
         worker.start { ok in
             Task { @MainActor in
                 // Ignore a late callback if the mirror was closed meanwhile.
-                guard self.status == .starting else { return }
+                guard self.generation == request, self.status == .starting else { return }
                 self.status = ok ? .running : .unavailable
             }
         }
@@ -55,7 +98,17 @@ final class CameraController {
 }
 
 /// Does the slow AVFoundation work on its own queue so the UI never stutters.
-private final class CameraWorker: @unchecked Sendable {
+protocol MirrorCaptureWorker: AnyObject {
+    var session: AVCaptureSession { get }
+    func start(_ done: @escaping @Sendable (Bool) -> Void)
+    func stop(_ done: @escaping @Sendable () -> Void)
+}
+
+extension MirrorCaptureWorker {
+    func stop() { stop({}) }
+}
+
+final class CameraWorker: MirrorCaptureWorker, @unchecked Sendable {
     let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "notchako.camera")
     private var configured = false
@@ -82,9 +135,10 @@ private final class CameraWorker: @unchecked Sendable {
         }
     }
 
-    func stop() {
+    func stop(_ done: @escaping @Sendable () -> Void) {
         queue.async { [self] in
             if session.isRunning { session.stopRunning() }
+            done()
         }
     }
 }

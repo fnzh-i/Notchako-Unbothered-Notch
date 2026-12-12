@@ -1,5 +1,8 @@
 import SwiftUI
 import FluidMotion
+#if DIRECT_DISTRIBUTION
+import NotchWho
+#endif
 
 /// Motion tuned for quick glances at the notch (shorter than the page-style defaults).
 extension FluidMotionConfig {
@@ -78,9 +81,22 @@ struct NotchView: View {
                 Color.clear
             }
         case .peek:
-            PeekView(kind: model.peekKind, battery: model.battery)
+            #if DIRECT_DISTRIBUTION
+            if case .notchWho(let phase) = model.peekKind {
+                NotchWhoPeek(phase: phase, notchHeight: model.notchSize.height)
+                    .transition(.notchContent)
+            } else {
+                PeekView(kind: model.peekKind, battery: model.battery,
+                         notchWidth: model.notchSize.width, totalWidth: model.size.width)
+                    .frame(height: model.notchSize.height)
+                    .transition(.notchContent)
+            }
+            #else
+            PeekView(kind: model.peekKind, battery: model.battery,
+                     notchWidth: model.notchSize.width, totalWidth: model.size.width)
                 .frame(height: model.notchSize.height)
                 .transition(.notchContent)
+            #endif
         case .expanded:
             VStack(spacing: 0) {
                 // One top strip for every page, so the controls never jump around.
@@ -116,17 +132,28 @@ struct NotchView: View {
 private struct PeekView: View {
     let kind: PeekKind
     let battery: BatteryInfo?
+    let notchWidth: CGFloat
+    let totalWidth: CGFloat
 
     var body: some View {
-        HStack {
-            Image(systemName: symbol).foregroundStyle(color)
-            Spacer()
-            // nil (no battery info yet) shows "—" instead of a made-up 0%.
-            RollingCounter(value: battery.map { Double($0.percent) }, suffix: "%")
-                .foregroundStyle(color)
+        Group {
+            #if DIRECT_DISTRIBUTION
+            batteryContent   // NotchWho peeks render NotchWhoPeek instead
+            #else
+            batteryContent
+            #endif
         }
         .font(.system(size: 13, weight: .semibold))
         .padding(.horizontal, 14)
+    }
+
+    private var batteryContent: some View {
+        HStack {
+            Image(systemName: symbol).foregroundStyle(color)
+            Spacer()
+            RollingCounter(value: battery.map { Double($0.percent) }, suffix: "%")
+                .foregroundStyle(color)
+        }
     }
 
     private var symbol: String {
@@ -134,10 +161,31 @@ private struct PeekView: View {
         case .charging: "bolt.fill"
         case .lowBattery: "battery.25percent"
         case .fullyCharged: "battery.100percent"
+        #if DIRECT_DISTRIBUTION
+        case .notchWho: "person.crop.circle.badge.questionmark"
+        #endif
         }
     }
     private var color: Color { kind == .lowBattery ? .red : .green }
 }
+
+#if DIRECT_DISTRIBUTION
+/// NotchWho activity below the hardware notch. The top strip stays empty so the
+/// camera and cutout are never covered; no camera indicator is drawn here.
+private struct NotchWhoPeek: View {
+    let phase: NotchWhoPhase
+    let notchHeight: CGFloat
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: notchHeight)
+            NotchWhoActivityView(phase: phase)
+                .frame(maxWidth: .infinity)
+                .frame(height: NotchWhoActivityView.contentHeight)
+        }
+    }
+}
+#endif
 
 // MARK: - Home page
 
@@ -221,7 +269,9 @@ private struct CustomizeButton: View {
 
 // MARK: - Tiny mirror (button that pours into a tile)
 
-private enum MirrorAnchor: Hashable { case button, tile }
+/// Shared IDs for the mirror's matched geometry. Keep one concrete type on both sides:
+/// SwiftUI does not match `AnyHashable(.tile)` with `.tile`.
+enum MirrorAnchor: Hashable { case button, tile }
 
 /// Squash and stretch while the blob travels.
 private struct BlobWobble {

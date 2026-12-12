@@ -10,14 +10,15 @@ struct NotchSettingsView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 2) {
-                ForEach(SettingsTab.allCases) { tab in
-                    TabPill(title: tab.rawValue, selected: model.settingsTab == tab, namespace: tabHighlight) {
-                        model.selectTab(tab)
-                    }
-                }
-                Spacer()
+            #if DIRECT_DISTRIBUTION
+            ScrollView(.horizontal) {
+                tabs
             }
+            .scrollIndicators(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+            #else
+            tabs
+            #endif
 
             ZStack(alignment: .top) {
                 switch model.settingsTab {
@@ -27,6 +28,9 @@ struct NotchSettingsView: View {
                 case .sounds: SoundsPane(prefs: model.prefs).transition(.settingsPane)
                 case .alerts: AlertsPane(model: model).transition(.settingsPane)
                 case .about: AboutPane().transition(.settingsPane)
+                #if DIRECT_DISTRIBUTION
+                case .notchWho: NotchWhoSettingsPane(model: model).transition(.settingsPane)
+                #endif
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -35,6 +39,17 @@ struct NotchSettingsView: View {
         .padding(.horizontal, 18)
         .padding(.top, 6)
         .padding(.bottom, 14)
+    }
+
+    private var tabs: some View {
+            HStack(spacing: 2) {
+                ForEach(SettingsTab.allCases) { tab in
+                    TabPill(title: tab.rawValue, selected: model.settingsTab == tab, namespace: tabHighlight) {
+                        model.selectTab(tab)
+                    }
+                }
+                Spacer()
+            }
     }
 }
 
