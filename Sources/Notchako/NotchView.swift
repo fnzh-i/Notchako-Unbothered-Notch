@@ -43,8 +43,8 @@ struct NotchView: View {
     }
 
     @ViewBuilder private func shades(_ size: CGSize) -> some View {
-        if reduceMotion {
-            shape(size, LiquidWobble())          // Reduce Motion: no squash and stretch
+        if reduceMotion || model.isSnapshot {
+            shape(size, LiquidWobble())          // Reduce Motion (and still renders): no squash and stretch
         } else {
             KeyframeAnimator(initialValue: LiquidWobble(), trigger: model.liquidPulse) { wobble in
                 shape(size, wobble)

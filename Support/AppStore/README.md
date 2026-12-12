@@ -99,12 +99,13 @@ Done by hand instead, for every new upload, raise `CFBundleVersion` in `Support/
 For a new public version, also raise `CFBundleShortVersionString` (1.0.0 → 1.1.0).
 
 ### 7. Screenshots
-Press Cmd+Shift+3 on your Mac while the notch is open and showing real content (widgets,
-music, the shelf). Then run:
+Make the six 2880×1800 screenshots (00-main is the title image) from the real notch views (demo content only, nothing personal):
 ```bash
-swift scripts/appstore-screenshots.swift ~/Desktop/Screenshot*.png
+swift build && .build/debug/Notchako --store-screenshots build/AppStore/Screenshots
 ```
-Upload the files from `build/AppStore/Screenshots/`. You need 1 to 10 images.
+Drag the files from `build/AppStore/Screenshots/` into the Mac box in App Store Connect, in order.
+You can also use your own Cmd+Shift+3 screenshots:
+`swift scripts/appstore-screenshots.swift ~/Desktop/Screenshot*.png`
 
 ### 8. Fill in the listing, then submit
 Use the text below. Then go to **App Review → Add for Review → Submit**.

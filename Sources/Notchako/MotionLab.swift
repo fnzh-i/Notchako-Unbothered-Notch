@@ -5,6 +5,7 @@ import FluidMotion
 // Developer-only tools. Never shown to normal users; only reachable with
 //   Notchako --motion-lab        (interactive demo window with replay buttons)
 //   Notchako --snapshot <folder> (renders frozen animation frames as PNGs)
+//   Notchako --store-screenshots <folder> (2880×1800 App Store screenshots)
 
 @MainActor
 enum DevTools {
@@ -13,6 +14,10 @@ enum DevTools {
         if args.contains("--motion-lab") { openLab(); return true }
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             snapshot(to: URL(fileURLWithPath: args[i + 1]))
+            exit(0)
+        }
+        if let i = args.firstIndex(of: "--store-screenshots"), i + 1 < args.count {
+            StoreShots.render(to: URL(fileURLWithPath: args[i + 1]))
             exit(0)
         }
         return false
@@ -34,7 +39,7 @@ enum DevTools {
 
     // MARK: Snapshots
 
-    private static func demoArtwork() -> NSImage {
+    static func demoArtwork() -> NSImage {
         NSImage(size: NSSize(width: 200, height: 200), flipped: false) { r in
             NSGradient(colors: [.systemOrange, .systemPink, .systemPurple])?.draw(in: r, angle: 45)
             return true
@@ -53,7 +58,7 @@ enum DevTools {
     }
 
     /// A clean layout store, so snapshots never show your real widgets.
-    private static func freshLayouts() -> LayoutStore {
+    static func freshLayouts() -> LayoutStore {
         let d = UserDefaults(suiteName: "notchako.snapshot.layouts")!
         d.removePersistentDomain(forName: "notchako.snapshot.layouts")
         return LayoutStore(store: d)

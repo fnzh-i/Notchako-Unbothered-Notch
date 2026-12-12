@@ -232,6 +232,21 @@ struct AudioBars: View {
 
     var body: some View {
         let playing = model.nowPlaying.info?.playing ?? false
+        if model.isSnapshot {
+            // Image renders can't draw the layer-backed bars, so draw a still frame.
+            HStack(alignment: .center, spacing: barWidth * 0.75) {
+                ForEach([0.55, 0.9, 0.4, 0.75], id: \.self) { level in
+                    Capsule().fill(color).frame(width: barWidth, height: max(barWidth, height * level))
+                }
+            }
+            .frame(width: barWidth * 4 + barWidth * 0.75 * 3, height: height)
+            .accessibilityHidden(true)
+        } else {
+            bars(playing)
+        }
+    }
+
+    private func bars(_ playing: Bool) -> some View {
         BarsLayerView(playing: playing, color: NSColor(color), barWidth: barWidth) { [weak model] in
             model?.visualizerLevels(at: Date()) ?? [0, 0, 0, 0]
         }
