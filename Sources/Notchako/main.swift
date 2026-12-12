@@ -3,6 +3,9 @@ import AppKit
 // Entry point. No Dock icon, no menu bar item: just the notch.
 MainActor.assumeIsolated {
     let app = NSApplication.shared
+    #if DIRECT_DISTRIBUTION
+    guard DirectEditionLaunch.canLaunch() else { exit(0) }
+    #endif
     let delegate = AppDelegate()
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
@@ -19,6 +22,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.prefs.applySounds()
         if DevTools.runIfRequested() { return }
         controller = NotchPanelController(model: model)
+        #if DIRECT_DISTRIBUTION
+        DirectEditionLaunch.monitorOtherEdition { [weak self] in
+            guard let self else { return }
+            await self.model.camera.stopAndWait()
+            await self.model.notchWho.stopAndWait()
+            self.controller?.hideForEditionHandoff()
+        }
+        #endif
         battery.onChange = { [weak model] info, changedPlug in
             model?.updateBattery(info, plugChanged: changedPlug)
         }
@@ -30,6 +41,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        #if DIRECT_DISTRIBUTION
+        model.notchWho.cancel()
+        #endif
         model.camera.stop()
         model.nowPlaying.stop()
         model.audioTap.setActive(false)

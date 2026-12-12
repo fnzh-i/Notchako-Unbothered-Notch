@@ -127,7 +127,7 @@ final class Preferences {
     var tintFromArtwork: Bool { didSet { store.set(tintFromArtwork, forKey: "tintFromArtwork") } }
     var showSourceIcon: Bool { didSet { store.set(showSourceIcon, forKey: "showSourceIcon") } }
 
-    init(store: UserDefaults = .standard) {
+    init(store: UserDefaults = EditionStorage.preferences) {
         self.store = store
         func load<T>(_ key: String, _ fallback: T) -> T { store.object(forKey: key) as? T ?? fallback }
         hapticsEnabled = load("hapticsEnabled", Defaults.hapticsEnabled)

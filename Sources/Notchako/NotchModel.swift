@@ -1,5 +1,8 @@
 import AppKit
 import SwiftUI
+#if DIRECT_DISTRIBUTION
+import NotchWho
+#endif
 
 enum NotchState: Equatable {
     case collapsed   // looks exactly like the hardware notch
@@ -11,6 +14,9 @@ enum ExpandedPage: Equatable { case home, mirror, settings, shelf }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general = "General", notch = "Notch", music = "Music", sounds = "Sounds", alerts = "Alerts", about = "About"
+    #if DIRECT_DISTRIBUTION
+    case notchWho = "NotchWho"
+    #endif
     var id: Self { self }
 
     /// Height of each tab's content, so the liquid resizes to fit.
@@ -21,11 +27,20 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .notch, .alerts: 292
         case .music: 272
         case .about: 400
+        #if DIRECT_DISTRIBUTION
+        case .notchWho: 400
+        #endif
         }
     }
 }
 
-enum PeekKind: Equatable { case charging, lowBattery, fullyCharged }
+enum PeekKind: Equatable {
+    case charging, lowBattery, fullyCharged
+    #if DIRECT_DISTRIBUTION
+    /// NotchWho activity: the mascot sits below the hardware notch.
+    case notchWho(NotchWhoPhase)
+    #endif
+}
 
 /// Content fade timing (the shape's springs come from Preferences).
 enum Motion {
@@ -40,6 +55,14 @@ enum Motion {
 final class NotchModel {
     let prefs: Preferences
     let camera = CameraController()
+    #if DIRECT_DISTRIBUTION
+    let notchWho = NotchWhoController()
+    /// Width the NotchWho activity keeps for one session (only ever grows, so
+    /// rapid phase changes never make the notch jump narrower and wider).
+    private(set) var notchWhoPeekWidth: CGFloat = 0
+    /// Pending "result shown long enough" contraction.
+    @ObservationIgnored private var notchWhoHold: DispatchWorkItem?
+    #endif
     let nowPlaying = NowPlayingController()
     let shelf: ShelfStore
     /// Your saved home-page layouts (widgets and profiles).
@@ -88,6 +111,15 @@ final class NotchModel {
         self.prefs = prefs
         self.shelf = shelf ?? ShelfStore()
         self.layouts = layouts ?? LayoutStore()
+        #if DIRECT_DISTRIBUTION
+        camera.beforeStart = { [weak self] in await self?.notchWho.stopAndWait() }
+        notchWho.captureIsAllowed = { [weak self] in
+            guard let self else { return false }
+            return self.camera.status != .starting && self.camera.status != .running &&
+                !self.tinyMirrorLive && self.page != .mirror
+        }
+        notchWho.onPhaseChange = { [weak self] phase in self?.notchWhoPhaseChanged(phase) }
+        #endif
     }
 
     static let shelfHeight: CGFloat = 124
@@ -116,6 +148,13 @@ final class NotchModel {
             }
             return notchSize
         case .peek:
+            #if DIRECT_DISTRIBUTION
+            if case .notchWho = peekKind {
+                // The top strip stays clear for the camera; the activity sits below it.
+                let width = max(notchWhoPeekWidth, min(Self.maxWidth, notchSize.width + 120))
+                return CGSize(width: width, height: notchSize.height + NotchWhoActivityView.contentHeight)
+            }
+            #endif
             return CGSize(width: notchSize.width + 160, height: notchSize.height)
         case .expanded:
             let width = max(notchSize.width + 300, prefs.expandedWidth)   // room for the top-strip controls
@@ -462,7 +501,16 @@ final class NotchModel {
     }
 
     func showPeek(_ kind: PeekKind) {
+        #if DIRECT_DISTRIBUTION
+        // A live NotchWho session owns the peek; battery alerts wait their turn.
+        if case .notchWho = peekKind, isPeeking {
+            if case .notchWho = kind {} else { return }
+        }
+        if state == .peek { morph(peekAnimation) { peekKind = kind } }
+        else { peekKind = kind }
+        #else
         peekKind = kind
+        #endif
         let seconds = prefs.peekDuration
         peekUntil = Date().addingTimeInterval(seconds)
         if state == .collapsed { morph(peekAnimation) { state = .peek } }
@@ -475,3 +523,60 @@ final class NotchModel {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 }
+
+#if DIRECT_DISTRIBUTION
+// MARK: - NotchWho activity
+
+extension NotchModel {
+    /// How long a result (welcome, unrecognized, timeout…) stays before contracting.
+    static let notchWhoResultHold: TimeInterval = 1.6
+    /// Contraction back to the previous (collapsed) state.
+    static let notchWhoContract = Animation.smooth(duration: 0.25)
+
+    var notchWhoIsShowing: Bool {
+        if case .notchWho = peekKind { return state == .peek || isPeeking }
+        return false
+    }
+
+    /// Width for one phase: room either side of the notch, capped to what fits.
+    func notchWhoWidth(for phase: NotchWhoPhase) -> CGFloat {
+        min(Self.maxWidth, max(notchSize.width + 120, NotchWhoActivityView.contentWidth(for: phase)))
+    }
+
+    /// Event-driven: called by the controller on every phase change (no polling).
+    func notchWhoPhaseChanged(_ phase: NotchWhoPhase) {
+        guard phase != .idle else {
+            // A result still on screen finishes its hold; a cancelled session contracts now.
+            if notchWhoHold == nil { endNotchWhoPeek() }
+            return
+        }
+        notchWhoHold?.cancel()
+        notchWhoHold = nil
+        // The notch Settings page is open: the pane shows status instead.
+        guard page != .settings else { return }
+        let width = notchWhoIsShowing ? max(notchWhoPeekWidth, notchWhoWidth(for: phase)) : notchWhoWidth(for: phase)
+        peekWork?.cancel()
+        peekWork = nil
+        // Active phases hold the peek (also across hover/expand); results time out.
+        peekUntil = phase.isActive ? .distantFuture : Date().addingTimeInterval(Self.notchWhoResultHold)
+        morph(peekAnimation) {
+            peekKind = .notchWho(phase)
+            notchWhoPeekWidth = width
+            if state == .collapsed { state = .peek }
+        }
+        guard !phase.isActive else { return }
+        let work = DispatchWorkItem { [weak self] in self?.endNotchWhoPeek() }
+        notchWhoHold = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.notchWhoResultHold, execute: work)
+    }
+
+    /// Contracts a NotchWho peek back to the collapsed notch. Battery peeks are untouched.
+    func endNotchWhoPeek() {
+        notchWhoHold?.cancel()
+        notchWhoHold = nil
+        guard case .notchWho = peekKind else { return }
+        peekUntil = nil
+        if state == .peek { morph(Self.notchWhoContract) { state = .collapsed } }
+    }
+}
+#endif

@@ -1,0 +1,5 @@
+// Used by the AppStore configurations in Notchako.xcodeproj.
+NOTCHAKO_EDITION = appstore
+PRODUCT_BUNDLE_IDENTIFIER = dev.fnsh.notchako
+MACOSX_DEPLOYMENT_TARGET = 15.0
+CODE_SIGNING_ALLOWED = NO
