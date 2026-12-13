@@ -5,21 +5,82 @@ import PackageDescription
 // Info.plist is embedded into the binary so macOS knows the app's name and
 // why it asks for the camera, even when run straight from the terminal.
 let support = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Support")
-// Opt-in graph isolation: App Store builds never declare or link NotchWho.
-// Keep the historical no-environment build for scripts/bundle.sh.
-let edition = ProcessInfo.processInfo.environment["NOTCHAKO_EDITION"] ?? "legacy"
+let configuration = support.deletingLastPathComponent().appendingPathComponent("Configuration")
+let environment = ProcessInfo.processInfo.environment
+
+// The edition is chosen when the package is loaded, so code that does not
+// belong to an edition is never compiled or linked into it:
+//   (no variable)                                             the GitHub build, used by scripts/bundle.sh
+//   NOTCHAKO_EDITION=appstore                                 the Mac App Store app as shipped
+//   NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1  the App Store app that talks to companion extensions
+//   NOTCHAKO_EDITION=direct                                   the Direct edition, which talks to companion extensions
+let edition = environment["NOTCHAKO_EDITION"] ?? "legacy"
 precondition(["legacy", "appstore", "direct"].contains(edition), "Unknown NOTCHAKO_EDITION")
 let direct = edition == "direct"
+let appStore = edition == "appstore"
+let companionsSwitch = environment["NOTCHAKO_APPSTORE_COMPANIONS"] ?? ""
+precondition(["", "0", "1"].contains(companionsSwitch), "NOTCHAKO_APPSTORE_COMPANIONS must be 1 or unset")
+let appStoreCompanions = companionsSwitch == "1"
+precondition(!appStoreCompanions || appStore,
+             "NOTCHAKO_APPSTORE_COMPANIONS=1 only works together with NOTCHAKO_EDITION=appstore")
+// An extension host draws what companion apps report. It has no audio tap,
+// no MediaRemote adapter and no face recognition of its own.
+let extensionHost = direct || appStoreCompanions
+// Experimental extensions are never listed in an App Store build, so only
+// Direct knows NotchWho (its mascot, client and contract).
+let notchWhoExtension = direct
+
 let infoPlist = direct
-    ? support.deletingLastPathComponent().appendingPathComponent("Configuration/Direct-Info.plist").path
-    : support.appendingPathComponent("Info.plist").path
-let editionSettings: [SwiftSetting] = edition == "appstore"
-    ? [.define("APPSTORE"), .define("APP_STORE")]
-    : direct ? [.define("DIRECT_DISTRIBUTION")] : []
+    ? configuration.appendingPathComponent("Direct-Info.plist").path
+    : appStoreCompanions
+        ? configuration.appendingPathComponent("AppStore-Companions-Info.plist").path
+        : support.appendingPathComponent("Info.plist").path
+let editionSettings: [SwiftSetting] =
+    (appStore ? [.define("APPSTORE"), .define("APP_STORE")] : direct ? [.define("DIRECT_DISTRIBUTION")] : [])
+    + (extensionHost ? [.define("EXTENSION_HOST")] : [])
+    + (notchWhoExtension ? [.define("NOTCHWHO_EXTENSION")] : [])
 let logo = support.appendingPathComponent("Logo-256.png").path
 let popHover = support.appendingPathComponent("Sounds/pop-hover.wav").path
 let popPress = support.appendingPathComponent("Sounds/pop-press.wav").path
 let tako = support.appendingPathComponent("Notako/tako-peeking.svg").path
+
+// Only extension hosts depend on the shared SDK. Local builds use the sibling
+// checkout of Notchako-Extensions (or NOTCHAKO_EXTENSIONKIT_PATH). A release
+// build pins one exact commit instead by setting both NOTCHAKO_EXTENSIONKIT_URL
+// and NOTCHAKO_EXTENSIONKIT_REVISION.
+var kitDependencies: [Package.Dependency] = []
+var kitProducts: [Target.Dependency] = []
+if extensionHost {
+    func given(_ name: String) -> String? { environment[name].flatMap { $0.isEmpty ? nil : $0 } }
+    let url = given("NOTCHAKO_EXTENSIONKIT_URL")
+    let revision = given("NOTCHAKO_EXTENSIONKIT_REVISION")
+    precondition((url == nil) == (revision == nil),
+                 "Set NOTCHAKO_EXTENSIONKIT_URL and NOTCHAKO_EXTENSIONKIT_REVISION together, or neither")
+    // Swift Package Manager names a package after the last part of where it comes from.
+    let kitPackage: String
+    if let url, let revision {
+        var name = url.split(whereSeparator: { $0 == "/" || $0 == ":" }).last.map(String.init) ?? url
+        if name.hasSuffix(".git") { name.removeLast(4) }
+        kitPackage = name
+        kitDependencies = [.package(url: url, revision: revision)]
+    } else {
+        let path = given("NOTCHAKO_EXTENSIONKIT_PATH") ?? "../Notchako-Extensions/Packages/NotchakoExtensionKit"
+        kitPackage = URL(fileURLWithPath: path).lastPathComponent
+        kitDependencies = [.package(path: path)]
+    }
+    kitProducts = (["NotchakoExtensionKit", "BrowserLiveAudioContract"] + (notchWhoExtension ? ["NotchWhoContract"] : []))
+        .map { .product(name: $0, package: kitPackage) }
+}
+
+// Target membership keeps the editions apart: a file left out here cannot end
+// up in that edition's binary. Paths are relative to Sources/Notchako.
+let extensionHostOnly = ["ExtensionHost", "UI/ExtensionActivities", "Settings/Extensions"]
+let notchWhoOnly = ["ExtensionHost/NotchWho", "UI/ExtensionActivities/NotchWho"]
+let builtInOnly = ["AudioLevelTap.swift", "NowPlayingAdapter.swift"]
+// The old in-process NotchWho screens. NotchWho is a companion app now, so
+// they are in no edition. Sources/NotchWho and Tests/NotchWhoTests are not
+// targets any more either.
+let retired = ["NotchWhoSettings.swift", "NotchWhoEnrollmentView.swift"]
 
 let package = Package(
     name: "Notchako",
@@ -28,11 +89,13 @@ let package = Package(
         // Reusable motion system: can be dropped into any SwiftUI app.
         .library(name: "FluidMotion", targets: ["FluidMotion"]),
     ],
+    dependencies: kitDependencies,
     targets: [
         .target(name: "FluidMotion"),
         .executableTarget(
             name: "Notchako",
-            dependencies: direct ? ["FluidMotion", "NotchWho"] : ["FluidMotion"],
+            dependencies: ["FluidMotion"] + kitProducts,
+            exclude: retired + (extensionHost ? builtInOnly + (notchWhoExtension ? [] : notchWhoOnly) : extensionHostOnly),
             swiftSettings: editionSettings + [.unsafeFlags(["-Osize"], .when(configuration: .release))],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                                            "-Xlinker", "__info_plist", "-Xlinker", infoPlist,
@@ -46,10 +109,7 @@ let package = Package(
                                            "-Xlinker", "__tako", "-Xlinker", tako])]
         ),
         .testTarget(name: "FluidMotionTests", dependencies: ["FluidMotion"]),
-        .testTarget(name: "NotchakoTests", dependencies: ["Notchako"], swiftSettings: editionSettings),
-    ] + (direct ? [
-        .target(name: "NotchWho", swiftSettings: [.define("DIRECT_DISTRIBUTION")]),
-        .testTarget(name: "NotchWhoTests", dependencies: ["NotchWho"]),
-    ] : []),
+        .testTarget(name: "NotchakoTests", dependencies: ["Notchako"] + kitProducts, swiftSettings: editionSettings),
+    ],
     swiftLanguageModes: [.v5]
 )

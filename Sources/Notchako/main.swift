@@ -22,11 +22,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.prefs.applySounds()
         if DevTools.runIfRequested() { return }
         controller = NotchPanelController(model: model)
+        #if EXTENSION_HOST
+        // Looks for approved companions only; nothing is launched until one is
+        // turned on and needed.
+        model.extensions.start()
+        #endif
         #if DIRECT_DISTRIBUTION
         DirectEditionLaunch.monitorOtherEdition { [weak self] in
             guard let self else { return }
             await self.model.camera.stopAndWait()
-            await self.model.notchWho.stopAndWait()
+            // A companion serves one Notchako at a time: let the other edition have it.
+            self.model.audioLevels.setActive(false)
+            self.model.extensions.stop()
             self.controller?.hideForEditionHandoff()
         }
         #endif
@@ -41,11 +48,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        #if DIRECT_DISTRIBUTION
-        model.notchWho.cancel()
+        #if NOTCHWHO_EXTENSION
+        model.extensions.notchWho.cancel()
         #endif
         model.camera.stop()
         model.nowPlaying.stop()
-        model.audioTap.setActive(false)
+        model.audioLevels.setActive(false)
+        #if EXTENSION_HOST
+        // Goodbye to every companion, so none is left running.
+        model.extensions.stop()
+        #endif
     }
 }

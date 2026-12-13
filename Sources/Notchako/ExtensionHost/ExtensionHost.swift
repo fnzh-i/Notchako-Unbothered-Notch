@@ -1,0 +1,234 @@
+import AppKit
+import BrowserLiveAudioContract
+import Foundation
+import NotchakoExtensionKit
+#if NOTCHWHO_EXTENSION
+import NotchWhoContract
+#endif
+
+/// The one place the app talks to companion extensions. It knows the approved
+/// extensions of this edition, keeps the user's on/off choice for each, routes
+/// companion events to the typed clients and owns the activity coordinator.
+/// Discovery and transport sit behind `ExtensionHostBackend`.
+///
+/// With no companion installed it does nothing at all: no timer, no socket, no
+/// launch, no permission prompt.
+@Observable
+@MainActor
+final class ExtensionHost {
+    static let shared = ExtensionHost()
+
+    /// The allow-list of this edition, in the order the Extensions page shows it.
+    /// App Store builds never list experimental extensions.
+    nonisolated static var approvedDescriptors: [ExtensionDescriptor] {
+        #if NOTCHWHO_EXTENSION
+        [NotchWhoExtension.descriptor, BrowserLiveAudioExtension.descriptor]
+        #else
+        [BrowserLiveAudioExtension.descriptor]
+        #endif
+    }
+
+    nonisolated static var policies: [ExtensionIdentifier: ExtensionActivityPolicy] {
+        var policies = [BrowserLiveAudioExtension.identifier: ExtensionActivityPolicy.browserLiveAudio]
+        #if NOTCHWHO_EXTENSION
+        policies[NotchWhoExtension.identifier] = .notchWho
+        #endif
+        return policies
+    }
+
+    /// One entry per approved extension, in `approvedDescriptors` order.
+    private(set) var statuses: [ExtensionStatus]
+    /// What the coordinator presents right now.
+    private(set) var presentedActivity: ExtensionActivity?
+    private(set) var isStarted = false
+
+    @ObservationIgnored let coordinator: ExtensionActivityCoordinator
+    #if NOTCHWHO_EXTENSION
+    @ObservationIgnored let notchWho: NotchWhoExtensionClient
+    #endif
+    @ObservationIgnored let liveAudio: LiveAudioExtensionClient
+
+    @ObservationIgnored private let backend: any ExtensionHostBackend
+    @ObservationIgnored private let store: ExtensionPreferenceStore
+    @ObservationIgnored private let clock: @Sendable () -> TimeInterval
+    @ObservationIgnored private var reports: [ExtensionIdentifier: ExtensionBackendReport] = [:]
+    @ObservationIgnored private var expiryWork: DispatchWorkItem?
+
+    /// `nil` arguments mean the inert backend, this edition's preferences and its allow-list.
+    init(backend: (any ExtensionHostBackend)? = nil,
+         preferences: ExtensionPreferenceStore? = nil,
+         descriptors: [ExtensionDescriptor]? = nil,
+         clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        let backend = backend ?? InertExtensionBackend()
+        let preferences = preferences ?? ExtensionPreferenceStore()
+        let descriptors = descriptors ?? Self.approvedDescriptors
+        self.backend = backend
+        store = preferences
+        self.clock = clock
+        statuses = descriptors.map {
+            ExtensionStatus(descriptor: $0, report: .notInstalled($0.id), preference: preferences.preference(for: $0.id))
+        }
+        let policies = Self.policies.filter { id, _ in descriptors.contains { $0.id == id } }
+        coordinator = ExtensionActivityCoordinator(policies: policies, clock: clock)
+        #if NOTCHWHO_EXTENSION
+        notchWho = NotchWhoExtensionClient(coordinator: coordinator,
+                                           channel: ExtensionChannel(id: NotchWhoExtension.identifier, backend: backend))
+        #endif
+        liveAudio = LiveAudioExtensionClient(channel: ExtensionChannel(id: BrowserLiveAudioExtension.identifier,
+                                                                       backend: backend), clock: clock)
+        coordinator.onChange = { [weak self] in self?.activitiesChanged() }
+    }
+
+    // MARK: Lifecycle
+
+    func start() {
+        guard !isStarted else { return }
+        isStarted = true
+        backend.onStatusChange = { [weak self] report in self?.apply(report) }
+        backend.onEvent = { [weak self] id, event in self?.received(event, from: id) }
+        backend.onDisconnect = { [weak self] id in self?.disconnected(id) }
+        // Preferences first, so nothing is started for an extension that is off.
+        for status in statuses { backend.setPreference(status.lifecycle.preference, for: status.id) }
+        backend.start(descriptors: statuses.map(\.descriptor))
+    }
+
+    /// Says goodbye to every companion. Called when Notchako quits or hands over.
+    func stop() {
+        guard isStarted else { return }
+        isStarted = false
+        backend.stop()
+        backend.onStatusChange = nil
+        backend.onEvent = nil
+        backend.onDisconnect = nil
+        for status in statuses { disconnected(status.id) }
+        expiryWork?.cancel()
+        expiryWork = nil
+    }
+
+    func refresh() {
+        guard isStarted else { return }
+        backend.refresh()
+    }
+
+    // MARK: Per extension
+
+    func status(of id: ExtensionIdentifier) -> ExtensionStatus? { statuses.first { $0.id == id } }
+
+    /// Turning an extension on only means "Notchako may talk to this app". It
+    /// never opens a permission prompt, the camera or audio capture.
+    func setEnabled(_ enabled: Bool, for id: ExtensionIdentifier) {
+        guard let index = statuses.firstIndex(where: { $0.id == id }) else { return }
+        let preference: ExtensionLifecycle.Preference = enabled ? .enabled : .disabled
+        store.set(preference, for: id)
+        statuses[index].lifecycle.preference = preference
+        if isStarted { backend.setPreference(preference, for: id) }
+        if enabled {
+            // Already connected (the user opened it by hand): start talking now.
+            if reports[id]?.link == .connected { connected(id) }
+        } else {
+            // Turned off: nothing of it may stay on screen.
+            disconnected(id)
+        }
+    }
+
+    /// Shows the companion's own settings window. Only ever called after a click.
+    func openSettings(for id: ExtensionIdentifier) {
+        guard status(of: id) != nil else { return }
+        backend.open(id, settings: true)
+    }
+
+    /// The companion asks for the permission itself, in its own name, after this click.
+    func requestPermission(_ permission: ExtensionPermission, for id: ExtensionIdentifier) {
+        guard let status = status(of: id), status.descriptor.permissions.contains(permission) else { return }
+        let sent = (try? ExtensionCommand(ExtensionLifecycleCommand(action: .requestPermission, permission: permission)))
+            .map { backend.send($0, to: id, replaceable: false) } ?? false
+        // Not connected: its window explains the permission and asks for it.
+        if !sent { backend.open(id, settings: true) }
+    }
+
+    func revealInFinder(_ id: ExtensionIdentifier) {
+        guard let location = status(of: id)?.location else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([location])
+    }
+
+    // MARK: From the backend
+
+    private func apply(_ report: ExtensionBackendReport) {
+        guard let index = statuses.firstIndex(where: { $0.id == report.id }) else { return }
+        let wasConnected = reports[report.id]?.link == .connected
+        reports[report.id] = report
+        let updated = ExtensionStatus(descriptor: statuses[index].descriptor, report: report,
+                                      preference: statuses[index].lifecycle.preference)
+        if updated != statuses[index] { statuses[index] = updated }
+        if report.link == .connected && !wasConnected && updated.isEnabled { connected(report.id) }
+    }
+
+    private func received(_ event: ExtensionEvent, from id: ExtensionIdentifier) {
+        guard status(of: id)?.isEnabled == true else { return }
+        if event.carries(ExtensionActivityRequest.self) {
+            guard let request = try? event.decode(ExtensionActivityRequest.self) else { return }
+            coordinator.begin(request, from: id)
+        } else if event.carries(ExtensionActivityEnd.self) {
+            guard let end = try? event.decode(ExtensionActivityEnd.self) else { return }
+            coordinator.end(end.id, from: id)
+        } else {
+            // Each client only ever hears its own companion.
+            switch id {
+            #if NOTCHWHO_EXTENSION
+            case NotchWhoExtension.identifier: notchWho.receive(event)
+            #endif
+            case BrowserLiveAudioExtension.identifier: liveAudio.receive(event)
+            default: break
+            }
+        }
+    }
+
+    private func connected(_ id: ExtensionIdentifier) {
+        switch id {
+        #if NOTCHWHO_EXTENSION
+        case NotchWhoExtension.identifier: notchWho.companionConnected()
+        #endif
+        case BrowserLiveAudioExtension.identifier: liveAudio.companionConnected()
+        default: break
+        }
+    }
+
+    private func disconnected(_ id: ExtensionIdentifier) {
+        if reports[id]?.link == .connected { reports[id]?.link = .idle }
+        coordinator.removeAll(ownedBy: id)
+        switch id {
+        #if NOTCHWHO_EXTENSION
+        case NotchWhoExtension.identifier: notchWho.companionDisconnected()
+        #endif
+        case BrowserLiveAudioExtension.identifier: liveAudio.companionDisconnected()
+        default: break
+        }
+    }
+
+    // MARK: Activities
+
+    private func activitiesChanged() {
+        let presented = coordinator.presented
+        if presented != presentedActivity { presentedActivity = presented }
+        #if NOTCHWHO_EXTENSION
+        notchWho.activitiesChanged()
+        #endif
+        scheduleExpiry()
+    }
+
+    /// One timer, and only while an activity can run out.
+    private func scheduleExpiry() {
+        expiryWork?.cancel()
+        expiryWork = nil
+        guard let next = coordinator.nextExpiry else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.expiryWork = nil
+            self.coordinator.removeExpired()
+            // Nothing expired yet (the clock is coarse): look again.
+            if self.expiryWork == nil { self.scheduleExpiry() }
+        }
+        expiryWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(next - clock(), 0.01), execute: work)
+    }
+}

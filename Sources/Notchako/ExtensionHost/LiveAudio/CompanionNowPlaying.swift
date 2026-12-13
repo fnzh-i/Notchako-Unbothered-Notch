@@ -1,0 +1,72 @@
+import Foundation
+
+/// Now Playing for builds that talk to companion extensions. While Browser Live
+/// Audio is connected it follows every app through the companion; otherwise it
+/// follows Apple Music and Spotify itself, like the App Store build. Only one
+/// of the two feeds the notch at a time.
+@MainActor
+final class CompanionNowPlaying: NowPlayingSource {
+    private enum Feed { case none, companion, fallback }
+
+    private let companion: LiveAudioExtensionClient
+    private let fallback: NowPlayingSource
+    private var feed = Feed.none
+    private var update: (@MainActor (NowPlayingInfo?, Data?) -> Void)?
+
+    init(companion: LiveAudioExtensionClient, fallback: NowPlayingSource? = nil) {
+        self.companion = companion
+        self.fallback = fallback ?? ScriptedNowPlaying()
+    }
+
+    var isAvailable: Bool { feed == .companion ? true : fallback.isAvailable }
+    var supportedApps: String { feed == .companion ? companion.supportedApps : fallback.supportedApps }
+
+    func start(_ update: @escaping @MainActor (NowPlayingInfo?, Data?) -> Void) {
+        self.update = update
+        guard feed == .none else { return }
+        companion.onConnectionChange = { [weak self] connected in self?.connectionChanged(connected) }
+        // Always ask the companion: that is what makes it wanted while it is on.
+        companion.start { [weak self] info, artwork in
+            guard let self, self.feed == .companion else { return }
+            self.update?(info, artwork)
+        }
+        if companion.isConnected { feed = .companion } else { startFallback() }
+    }
+
+    func stop() {
+        feed = .none
+        update = nil
+        companion.onConnectionChange = nil
+        companion.stop()
+        fallback.stop()
+    }
+
+    func send(_ command: PlayerCommand, current: NowPlayingInfo?) {
+        switch feed {
+        case .companion: companion.send(command, current: current)
+        case .fallback: fallback.send(command, current: current)
+        case .none: break
+        }
+    }
+
+    private func startFallback() {
+        feed = .fallback
+        fallback.start { [weak self] info, artwork in
+            guard let self, self.feed == .fallback else { return }
+            self.update?(info, artwork)
+        }
+    }
+
+    private func connectionChanged(_ connected: Bool) {
+        guard feed != .none else { return }
+        if connected {
+            guard feed != .companion else { return }
+            // The companion sends what is playing as soon as it hears the subscription.
+            fallback.stop()
+            feed = .companion
+        } else if feed == .companion {
+            // The client already cleared what it showed.
+            startFallback()
+        }
+    }
+}

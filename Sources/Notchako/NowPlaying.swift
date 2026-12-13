@@ -102,6 +102,8 @@ enum PlayerCommand: Equatable {
 /// Where Now Playing comes from. The GitHub build reads every app through
 /// the bundled MediaRemote adapter; the Mac App Store build talks to Apple
 /// Music and Spotify through Apple Events (public API, allowed in the sandbox).
+/// Builds that talk to companion extensions use Browser Live Audio when it is
+/// connected and Apple Events otherwise.
 @MainActor
 protocol NowPlayingSource: AnyObject {
     var isAvailable: Bool { get }
@@ -133,7 +135,11 @@ final class NowPlayingController {
     }
 
     static func defaultSource() -> NowPlayingSource {
-        #if APPSTORE
+        #if EXTENSION_HOST
+        // Every app through Browser Live Audio while it is connected,
+        // otherwise Apple Music and Spotify.
+        CompanionNowPlaying(companion: ExtensionHost.shared.liveAudio)
+        #elseif APPSTORE
         ScriptedNowPlaying()
         #else
         AdapterNowPlaying()
