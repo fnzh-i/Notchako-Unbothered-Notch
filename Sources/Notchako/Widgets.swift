@@ -11,7 +11,7 @@ import FluidMotion
 struct WidgetBoard: View {
     let model: NotchModel
     let mirrorSpace: Namespace.ID
-    let mirrorAnchor: AnyHashable
+    let mirrorAnchor: MirrorAnchor
     @State private var drag: Drag?
 
     private struct Drag { var id: UUID; var startCenter: CGFloat; var translation: CGFloat }

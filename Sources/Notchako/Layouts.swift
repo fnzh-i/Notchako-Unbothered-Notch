@@ -125,7 +125,7 @@ final class LayoutStore {
 
     @ObservationIgnored private let store: UserDefaults
 
-    init(store: UserDefaults = .standard) {
+    init(store: UserDefaults = EditionStorage.preferences) {
         self.store = store
         let list: [LayoutProfile]
         if let data = store.data(forKey: "layoutProfiles"),

@@ -1,0 +1,7 @@
+// Used by the AppStore-Companions configurations in Notchako.xcodeproj.
+// The App Store variant that talks to companion apps; scripts/xcode-build.sh
+// turns this edition into NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1.
+NOTCHAKO_EDITION = appstore-companions
+PRODUCT_BUNDLE_IDENTIFIER = dev.fnsh.notchako
+MACOSX_DEPLOYMENT_TARGET = 15.0
+CODE_SIGNING_ALLOWED = NO

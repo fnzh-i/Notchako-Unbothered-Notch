@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Mac App Store build that talks to companion extensions. Apple requires every
+  App Store app to run in the App Sandbox and to list exactly what it needs:
+    camera ................. the Mirror
+    calendars .............. the Calendar widget
+    user-selected.read-only  picking apps for the Shortcuts widget
+    bookmarks.app-scope .... keeping shelf files after a restart
+    network.client ......... downloading Spotify album art
+    apple-events ........... reading and controlling Apple Music and Spotify
+
+  There is no audio-input here. This build has no audio tap of its own: live
+  audio bars come from the Browser Live Audio extension, which asks for that
+  permission itself.
+
+  The application-groups entitlement for "<Team ID>.dev.fnsh.notchako" is added
+  at signing time, because the Team ID is only known then. That shared
+  container is where the app and its extensions find each other.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.device.camera</key>
+	<true/>
+	<key>com.apple.security.personal-information.calendars</key>
+	<true/>
+	<key>com.apple.security.files.user-selected.read-only</key>
+	<true/>
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+	<key>com.apple.security.temporary-exception.apple-events</key>
+	<array>
+		<string>com.apple.Music</string>
+		<string>com.spotify.client</string>
+	</array>
+</dict>
+</plist>

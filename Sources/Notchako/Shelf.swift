@@ -68,7 +68,7 @@ final class ShelfStore {
     let folder: URL
 
     nonisolated static let supportFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-    nonisolated static let defaultFolder = supportFolder.appendingPathComponent("Notchako/Shelf", isDirectory: true)
+    nonisolated static let defaultFolder = supportFolder.appendingPathComponent("\(EditionStorage.folderName)/Shelf", isDirectory: true)
 
     /// Types the notch accepts when you drop something on it.
     static let dropTypes: [UTType] = [.fileURL, .image, .url, .plainText]
@@ -76,7 +76,7 @@ final class ShelfStore {
     /// Copy files from temporary folders so they survive a restart.
     @ObservationIgnored let keepsTemporaryFiles: Bool
 
-    init(store: UserDefaults = .standard, folder: URL = ShelfStore.defaultFolder, keepsTemporaryFiles: Bool = true) {
+    init(store: UserDefaults = EditionStorage.preferences, folder: URL = ShelfStore.defaultFolder, keepsTemporaryFiles: Bool = true) {
         self.store = store
         self.folder = folder
         self.keepsTemporaryFiles = keepsTemporaryFiles

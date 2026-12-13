@@ -1,0 +1,5 @@
+// Used by the Direct configurations in Notchako.xcodeproj.
+NOTCHAKO_EDITION = direct
+PRODUCT_BUNDLE_IDENTIFIER = dev.fnsh.notchako.direct
+MACOSX_DEPLOYMENT_TARGET = 15.0
+CODE_SIGNING_ALLOWED = NO

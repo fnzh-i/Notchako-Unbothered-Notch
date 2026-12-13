@@ -70,8 +70,8 @@ BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Support/Info.plist)
 
 echo "Building Notchako $VERSION ($BUILD) for the Mac App Store…"
 FLAGS=(-c release --arch arm64 --arch x86_64 -Xswiftc -DAPPSTORE --scratch-path "$SCRATCH")
-swift build "${FLAGS[@]}"
-BIN="$(swift build "${FLAGS[@]}" --show-bin-path)/Notchako"
+NOTCHAKO_EDITION=appstore swift build "${FLAGS[@]}"
+BIN="$(NOTCHAKO_EDITION=appstore swift build "${FLAGS[@]}" --show-bin-path)/Notchako"
 
 rm -rf "$STAGE" "$OUT"
 mkdir -p "$OUT" "$APP/Contents/MacOS" "$APP/Contents/Resources"

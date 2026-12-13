@@ -1,5 +1,8 @@
 import AppKit
 import SwiftUI
+#if NOTCHWHO_EXTENSION
+import NotchWhoContract
+#endif
 
 enum NotchState: Equatable {
     case collapsed   // looks exactly like the hardware notch
@@ -11,6 +14,9 @@ enum ExpandedPage: Equatable { case home, mirror, settings, shelf }
 
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general = "General", notch = "Notch", music = "Music", sounds = "Sounds", alerts = "Alerts", about = "About"
+    #if EXTENSION_HOST
+    case extensions = "Extensions"
+    #endif
     var id: Self { self }
 
     /// Height of each tab's content, so the liquid resizes to fit.
@@ -21,11 +27,20 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .notch, .alerts: 292
         case .music: 272
         case .about: 400
+        #if EXTENSION_HOST
+        case .extensions: 300
+        #endif
         }
     }
 }
 
-enum PeekKind: Equatable { case charging, lowBattery, fullyCharged }
+enum PeekKind: Equatable {
+    case charging, lowBattery, fullyCharged
+    #if NOTCHWHO_EXTENSION
+    /// NotchWho activity: the mascot sits below the hardware notch.
+    case notchWho(NotchWhoPhase)
+    #endif
+}
 
 /// Content fade timing (the shape's springs come from Preferences).
 enum Motion {
@@ -40,7 +55,18 @@ enum Motion {
 final class NotchModel {
     let prefs: Preferences
     let camera = CameraController()
-    let nowPlaying = NowPlayingController()
+    #if EXTENSION_HOST
+    /// Companion extensions: what they report, and the clients that talk to them.
+    let extensions: ExtensionHost
+    #endif
+    #if NOTCHWHO_EXTENSION
+    /// Width the NotchWho activity keeps for one session (only ever grows, so
+    /// rapid phase changes never make the notch jump narrower and wider).
+    private(set) var notchWhoPeekWidth: CGFloat = 0
+    /// Pending "result shown long enough" contraction.
+    @ObservationIgnored private var notchWhoHold: DispatchWorkItem?
+    #endif
+    let nowPlaying: NowPlayingController
     let shelf: ShelfStore
     /// Your saved home-page layouts (widgets and profiles).
     let layouts: LayoutStore
@@ -56,7 +82,9 @@ final class NotchModel {
     @ObservationIgnored private(set) var draggingOut = false
     /// Dev tools: rendering still images.
     @ObservationIgnored var isSnapshot = false
-    @ObservationIgnored let audioTap = AudioLevelTap()
+    /// Real levels for the music bars: the built-in tap, or the Browser Live
+    /// Audio extension in builds that talk to companions.
+    @ObservationIgnored let audioLevels: any AudioLevelSource
 
     var state: NotchState = .collapsed
     var page: ExpandedPage = .home
@@ -84,11 +112,42 @@ final class NotchModel {
     @ObservationIgnored private var collapseWork: DispatchWorkItem?
     @ObservationIgnored private var peekWork: DispatchWorkItem?
 
+    #if EXTENSION_HOST
+    init(prefs: Preferences, shelf: ShelfStore? = nil, layouts: LayoutStore? = nil, extensions: ExtensionHost? = nil) {
+        self.prefs = prefs
+        self.shelf = shelf ?? ShelfStore()
+        self.layouts = layouts ?? LayoutStore()
+        let extensions = extensions ?? .shared
+        self.extensions = extensions
+        audioLevels = extensions.liveAudio
+        nowPlaying = NowPlayingController(source: Self.nowPlayingSource(extensions: extensions))
+        #if NOTCHWHO_EXTENSION
+        // The companion must not hold the camera while the mirror uses it.
+        camera.onUseChange = { [weak self] _ in self?.updateCameraLease() }
+        extensions.notchWho.onPhaseChange = { [weak self] phase in self?.notchWhoPhaseChanged(phase) }
+        #endif
+    }
+
+    /// Where now playing comes from in builds that talk to companions. Direct
+    /// follows every app through Browser Live Audio while it is connected. The
+    /// App Store edition with companions keeps the App Store edition's own
+    /// source (Apple Music and Spotify): Browser Live Audio only feeds the bars.
+    static func nowPlayingSource(extensions: ExtensionHost) -> NowPlayingSource {
+        #if DIRECT_DISTRIBUTION
+        CompanionNowPlaying(companion: extensions.liveAudio)
+        #else
+        ScriptedNowPlaying()
+        #endif
+    }
+    #else
     init(prefs: Preferences, shelf: ShelfStore? = nil, layouts: LayoutStore? = nil) {
         self.prefs = prefs
         self.shelf = shelf ?? ShelfStore()
         self.layouts = layouts ?? LayoutStore()
+        audioLevels = AudioLevelTap()
+        nowPlaying = NowPlayingController()
     }
+    #endif
 
     static let shelfHeight: CGFloat = 124
 
@@ -116,6 +175,13 @@ final class NotchModel {
             }
             return notchSize
         case .peek:
+            #if NOTCHWHO_EXTENSION
+            if case .notchWho = peekKind {
+                // The top strip stays clear for the camera; the activity sits below it.
+                let width = max(notchWhoPeekWidth, min(Self.maxWidth, notchSize.width + 120))
+                return CGSize(width: width, height: notchSize.height + NotchWhoActivityView.contentHeight)
+            }
+            #endif
             return CGSize(width: notchSize.width + 160, height: notchSize.height)
         case .expanded:
             let width = max(notchSize.width + 300, prefs.expandedWidth)   // room for the top-strip controls
@@ -311,6 +377,9 @@ final class NotchModel {
             isTyping = false
         }
         releaseKeyboard?()
+        #if NOTCHWHO_EXTENSION
+        updateCameraLease()
+        #endif
     }
 
     private func scheduleCollapse(after delay: Double) {
@@ -329,6 +398,9 @@ final class NotchModel {
     func setMirrorOpen(_ open: Bool) {
         guard open != tinyMirrorLive else { return }
         morph(open ? openAnimation : closeAnimation) { tinyMirrorLive = open }
+        #if NOTCHWHO_EXTENSION
+        updateCameraLease()
+        #endif
     }
 
     func show(_ page: ExpandedPage) {
@@ -339,6 +411,9 @@ final class NotchModel {
                 isEditing = false
             }
         }
+        #if NOTCHWHO_EXTENSION
+        updateCameraLease()
+        #endif
     }
 
     // MARK: Shelf
@@ -446,7 +521,7 @@ final class NotchModel {
     /// Bar heights for right now: real audio when possible, else a gentle animation.
     func visualizerLevels(at date: Date) -> [Float] {
         if prefs.visualizerMode == .live {
-            let snap = audioTap.snapshot()
+            let snap = audioLevels.snapshot()
             if snap.live { return snap.levels }
         }
         return SyntheticLevels.levels(at: date)
@@ -455,14 +530,23 @@ final class NotchModel {
     func visualizerAppeared() { visibleBars += 1; updateAudioTap() }
     func visualizerDisappeared() { visibleBars = max(visibleBars - 1, 0); updateAudioTap() }
 
-    /// The audio tap only runs while bars are on screen and music plays.
+    /// Live levels are only asked for while bars are on screen and music plays.
     private func updateAudioTap() {
         let playing = prefs.showNowPlaying && (nowPlaying.info?.playing ?? false)
-        audioTap.setActive(visibleBars > 0 && playing && prefs.visualizerMode == .live)
+        audioLevels.setActive(visibleBars > 0 && playing && prefs.visualizerMode == .live)
     }
 
     func showPeek(_ kind: PeekKind) {
+        #if NOTCHWHO_EXTENSION
+        // A live NotchWho session owns the peek; battery alerts wait their turn.
+        if case .notchWho = peekKind, isPeeking {
+            if case .notchWho = kind {} else { return }
+        }
+        if state == .peek { morph(peekAnimation) { peekKind = kind } }
+        else { peekKind = kind }
+        #else
         peekKind = kind
+        #endif
         let seconds = prefs.peekDuration
         peekUntil = Date().addingTimeInterval(seconds)
         if state == .collapsed { morph(peekAnimation) { state = .peek } }
@@ -475,3 +559,70 @@ final class NotchModel {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 }
+
+#if NOTCHWHO_EXTENSION
+// MARK: - NotchWho activity
+
+extension NotchModel {
+    /// The mirror is open, opening, or about to open: the camera is Notchako's.
+    var mirrorUsesCamera: Bool {
+        camera.status == .starting || camera.status == .running || tinyMirrorLive || page == .mirror
+    }
+
+    /// Tells NotchWho when the mirror takes the camera and when it gives it back.
+    func updateCameraLease() {
+        extensions.notchWho.hostCameraChanged(inUse: mirrorUsesCamera)
+    }
+
+    /// How long a result (welcome, unrecognized, timeout…) stays before contracting.
+    static let notchWhoResultHold: TimeInterval = 1.6
+    /// Contraction back to the previous (collapsed) state.
+    static let notchWhoContract = Animation.smooth(duration: 0.25)
+
+    var notchWhoIsShowing: Bool {
+        if case .notchWho = peekKind { return state == .peek || isPeeking }
+        return false
+    }
+
+    /// Width for one phase: room either side of the notch, capped to what fits.
+    func notchWhoWidth(for phase: NotchWhoPhase) -> CGFloat {
+        min(Self.maxWidth, max(notchSize.width + 120, NotchWhoActivityView.contentWidth(for: phase)))
+    }
+
+    /// Event-driven: called by the NotchWho client on every phase change (no polling).
+    func notchWhoPhaseChanged(_ phase: NotchWhoPhase) {
+        guard phase != .idle else {
+            // A result still on screen finishes its hold; a cancelled session contracts now.
+            if notchWhoHold == nil { endNotchWhoPeek() }
+            return
+        }
+        notchWhoHold?.cancel()
+        notchWhoHold = nil
+        // The notch Settings page is open: the pane shows status instead.
+        guard page != .settings else { return }
+        let width = notchWhoIsShowing ? max(notchWhoPeekWidth, notchWhoWidth(for: phase)) : notchWhoWidth(for: phase)
+        peekWork?.cancel()
+        peekWork = nil
+        // Active phases hold the peek (also across hover/expand); results time out.
+        peekUntil = phase.isActive ? .distantFuture : Date().addingTimeInterval(Self.notchWhoResultHold)
+        morph(peekAnimation) {
+            peekKind = .notchWho(phase)
+            notchWhoPeekWidth = width
+            if state == .collapsed { state = .peek }
+        }
+        guard !phase.isActive else { return }
+        let work = DispatchWorkItem { [weak self] in self?.endNotchWhoPeek() }
+        notchWhoHold = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.notchWhoResultHold, execute: work)
+    }
+
+    /// Contracts a NotchWho peek back to the collapsed notch. Battery peeks are untouched.
+    func endNotchWhoPeek() {
+        notchWhoHold?.cancel()
+        notchWhoHold = nil
+        guard case .notchWho = peekKind else { return }
+        peekUntil = nil
+        if state == .peek { morph(Self.notchWhoContract) { state = .collapsed } }
+    }
+}
+#endif

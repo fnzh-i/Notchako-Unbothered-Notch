@@ -10,14 +10,15 @@ struct NotchSettingsView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 2) {
-                ForEach(SettingsTab.allCases) { tab in
-                    TabPill(title: tab.rawValue, selected: model.settingsTab == tab, namespace: tabHighlight) {
-                        model.selectTab(tab)
-                    }
-                }
-                Spacer()
+            #if EXTENSION_HOST
+            ScrollView(.horizontal) {
+                tabs
             }
+            .scrollIndicators(.hidden)
+            .fixedSize(horizontal: false, vertical: true)
+            #else
+            tabs
+            #endif
 
             ZStack(alignment: .top) {
                 switch model.settingsTab {
@@ -27,6 +28,9 @@ struct NotchSettingsView: View {
                 case .sounds: SoundsPane(prefs: model.prefs).transition(.settingsPane)
                 case .alerts: AlertsPane(model: model).transition(.settingsPane)
                 case .about: AboutPane().transition(.settingsPane)
+                #if EXTENSION_HOST
+                case .extensions: ExtensionsPane(host: model.extensions).transition(.settingsPane)
+                #endif
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -35,6 +39,17 @@ struct NotchSettingsView: View {
         .padding(.horizontal, 18)
         .padding(.top, 6)
         .padding(.bottom, 14)
+    }
+
+    private var tabs: some View {
+            HStack(spacing: 2) {
+                ForEach(SettingsTab.allCases) { tab in
+                    TabPill(title: tab.rawValue, selected: model.settingsTab == tab, namespace: tabHighlight) {
+                        model.selectTab(tab)
+                    }
+                }
+                Spacer()
+            }
     }
 }
 
@@ -149,7 +164,20 @@ private struct MusicPane: View {
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .foregroundStyle(.white.opacity(0.45))
                 .lineLimit(2)
-            #if APPSTORE
+            #if EXTENSION_HOST
+            // The live bars need system audio, which this build leaves to the
+            // Browser Live Audio extension. In Direct it also follows browsers;
+            // the App Store edition keeps its own now playing.
+            HStack(spacing: 6) {
+                Text(ExtensionsPane.musicNote)
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                PillButton("Extensions", symbol: "puzzlepiece.extension") { model.selectTab(.extensions) }
+            }
+            #elseif APPSTORE
             // The App Store only allows public APIs, which can't see browsers.
             HStack(spacing: 6) {
                 Text("Want browser music support?")
@@ -164,11 +192,18 @@ private struct MusicPane: View {
     }
 
     private var status: String {
+        #if !APPSTORE && !EXTENSION_HOST
+        // Only the GitHub build has a helper that can go missing.
         if !model.nowPlaying.isAvailable { return "Music helper not found. Build with scripts/bundle.sh." }
+        #endif
         if let info = model.nowPlaying.info {
             return (info.playing ? "Playing: " : "Paused: ") + info.title
         }
+        #if EXTENSION_HOST
+        return model.nowPlaying.supportedApps
+        #else
         return model.nowPlaying.supportedApps + " \"Live audio\" makes the bars follow the beat."
+        #endif
     }
 }
 
@@ -368,7 +403,7 @@ private struct LinkText: View {
     }
 }
 
-private struct Card<Content: View>: View {
+struct Card<Content: View>: View {
     @ViewBuilder let content: Content
     var body: some View {
         VStack(spacing: 0) {
@@ -384,7 +419,7 @@ private struct Card<Content: View>: View {
     }
 }
 
-private struct Row<Control: View>: View {
+struct Row<Control: View>: View {
     let title: String
     let detail: String?
     @ViewBuilder let control: Control
@@ -445,7 +480,7 @@ private struct Segmented<Value: Hashable, Label: View>: View {
     }
 }
 
-private extension View {
+extension View {
     /// Fades and disables a row whose setting doesn't apply right now.
     func dimmed(_ off: Bool) -> some View {
         opacity(off ? 0.4 : 1).disabled(off)
@@ -480,7 +515,7 @@ private struct TabPill: View {
 }
 
 /// Toggle whose knob stretches like a droplet while it slides.
-private struct LiquidToggle: View {
+struct LiquidToggle: View {
     @Binding var isOn: Bool
 
     var body: some View {
