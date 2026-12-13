@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Notchako: Unbothered Notch</string>
+	<key>CFBundleExecutable</key>
+	<string>Notchako</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.fnsh.notchako</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Notchako</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>5</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Notchako shows the song playing in Apple Music or Spotify and lets you play, pause and skip from the notch. Nothing else is read or sent anywhere.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Notchako shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Notchako shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Notchako uses your camera only to show a live mirror in the notch. Nothing is recorded or saved.</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 Evert Matthew Matias</string>
+</dict>
+</plist>

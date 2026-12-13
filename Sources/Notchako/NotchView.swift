@@ -1,7 +1,7 @@
 import SwiftUI
 import FluidMotion
-#if DIRECT_DISTRIBUTION
-import NotchWho
+#if NOTCHWHO_EXTENSION
+import NotchWhoContract
 #endif
 
 /// Motion tuned for quick glances at the notch (shorter than the page-style defaults).
@@ -81,7 +81,7 @@ struct NotchView: View {
                 Color.clear
             }
         case .peek:
-            #if DIRECT_DISTRIBUTION
+            #if NOTCHWHO_EXTENSION
             if case .notchWho(let phase) = model.peekKind {
                 NotchWhoPeek(phase: phase, notchHeight: model.notchSize.height)
                     .transition(.notchContent)
@@ -137,7 +137,7 @@ private struct PeekView: View {
 
     var body: some View {
         Group {
-            #if DIRECT_DISTRIBUTION
+            #if NOTCHWHO_EXTENSION
             batteryContent   // NotchWho peeks render NotchWhoPeek instead
             #else
             batteryContent
@@ -161,7 +161,7 @@ private struct PeekView: View {
         case .charging: "bolt.fill"
         case .lowBattery: "battery.25percent"
         case .fullyCharged: "battery.100percent"
-        #if DIRECT_DISTRIBUTION
+        #if NOTCHWHO_EXTENSION
         case .notchWho: "person.crop.circle.badge.questionmark"
         #endif
         }
@@ -169,7 +169,7 @@ private struct PeekView: View {
     private var color: Color { kind == .lowBattery ? .red : .green }
 }
 
-#if DIRECT_DISTRIBUTION
+#if NOTCHWHO_EXTENSION
 /// NotchWho activity below the hardware notch. The top strip stays empty so the
 /// camera and cutout are never covered; no camera indicator is drawn here.
 private struct NotchWhoPeek: View {

@@ -57,12 +57,18 @@ Files you drop stay where they are; the shelf only remembers them, and removing 
 
 ### Music player
 
-Works with any app that shows up in macOS "Now Playing": Spotify, Apple Music, YouTube or Netflix in a browser, podcasts and more.
+Which apps it follows depends on the edition (see [Editions](#editions)):
+
+- **GitHub build:** any app that shows up in macOS "Now Playing": Spotify, Apple Music, YouTube or Netflix in a browser, podcasts and more.
+- **Mac App Store:** Apple Music and Spotify, through Apple's public scripting. This is the same in the App Store build that works with extensions.
+- **Direct:** any app while the Browser Live Audio extension is installed and turned on; Apple Music and Spotify otherwise.
+
+What the player shows:
 
 - Album art (with the source app's icon), song title and artist
 - Progress bar with elapsed and remaining time (drag it to jump around)
 - Shuffle, previous, play/pause, next and repeat (off → all → one song)
-- Bars that bounce to the beat. Notchako listens to your Mac's sound output and splits it into bass, low-mids, mids and highs. The first time, macOS asks for permission to record system audio. If you say no, the bars use a gentle built-in animation instead.
+- Bars that bounce to the beat. The sound your Mac plays is split into bass, low-mids, mids and highs. In the GitHub build and the Mac App Store build, Notchako listens itself, and the first time macOS asks for permission to record system audio. In the Direct edition and the App Store build that works with extensions, the levels come from the Browser Live Audio extension, which asks for that permission in its own name. Without permission or without the extension, the bars use a gentle built-in animation instead.
 - The player takes its colour from the album art
 
 ### Sounds
@@ -87,6 +93,7 @@ Click the gear in the open notch and the settings pour out of the notch itself, 
 - **Sounds:** on/off, volume, bubble size, pop on hover, pop on click, with Try it buttons
 - **Alerts:** turn each alert on or off, set the low-battery level and how long alerts stay on screen, and try each one
 - **About:** version and credits
+- **Extensions** (Direct and the App Store build that works with extensions): one card per extension with what it does, its version and state, an on/off switch, a button for its own window and, when something is wrong, what to do about it
 
 All settings save automatically.
 
@@ -98,9 +105,35 @@ The camera only runs while a mirror is showing the live preview, and stops the m
 
 The calendar widget asks for calendar access the first time you use it. Events are read on your Mac only and never sent anywhere.
 
-For the music bars, sound is analysed in memory a split second at a time and thrown away. It only runs while the bars are on screen and music is playing. Nothing is recorded, saved or sent anywhere.
+For the music bars, sound is analysed in memory a split second at a time and thrown away. It only runs while the bars are on screen and music is playing. Nothing is recorded, saved or sent anywhere. Where the Browser Live Audio extension does this instead, it sends Notchako only four band levels, never any audio.
+
+Extensions are separate apps with their own permissions and their own data. Notchako never reads what they store, and they never read what Notchako stores. Turning an extension on never opens a permission prompt, the camera or audio capture by itself.
 
 Macs without a notch (or external displays) get a drawn notch at the top centre of the screen.
+
+## Editions
+
+Notchako is built in four editions from the same source. The edition is chosen when it is compiled, so code an edition does not use is not in its app at all.
+
+| Edition | How to build it | Now playing | Music bars | Extensions |
+|---|---|---|---|---|
+| GitHub build | `scripts/bundle.sh` | Any app, through the bundled helper | Listens itself | No |
+| Mac App Store | `scripts/appstore.sh` | Apple Music and Spotify | Listens itself | No |
+| App Store with extensions | `scripts/appstore-companions.sh` | Apple Music and Spotify | Browser Live Audio | Browser Live Audio only |
+| Direct | `scripts/direct.sh` | Any app with Browser Live Audio, else Apple Music and Spotify | Browser Live Audio | Browser Live Audio and NotchWho (experimental) |
+
+The App Store build with extensions is not submitted yet; the Mac App Store build stays as it is until that is decided. [Distribution/README.md](Distribution/README.md) has every build command and option.
+
+## Extensions
+
+Small notch. Endless possibilities. Install only what you need.
+
+Optional, heavier features live in separate companion apps from the separate Notchako-Extensions repository. Each one is its own app with its own download, version, permissions and data. Installing one never installs or starts another, and Notchako works fully without any of them.
+
+- **Browser Live Audio** listens to what your Mac plays and sends Notchako four band levels for the bars. In Direct it also tells Notchako what is playing in any app, browsers included.
+- **NotchWho** (Direct only, experimental) is an on-device face check with a mascot that Notchako shows below the notch. It never unlocks your Mac and never replaces Touch ID or your password.
+
+Install an extension like any Mac app, then turn it on in **Settings → Extensions**. Notchako starts it in the background only while it is needed and lets it quit afterwards. With no extension installed or turned on, Notchako starts nothing, opens no connection and runs no timer for them. More on how the host side works is in [docs/extensions.md](docs/extensions.md).
 
 ## Requirements
 
@@ -128,6 +161,15 @@ open build/AppStore/Notchako.app
 ```
 
 This builds the sandboxed version for the Mac App Store. It runs on Apple silicon and Intel and uses only public Apple APIs, so music comes from Apple Music and Spotify instead of every app. Run it without settings to get a test build for your own Mac. With your Apple Developer signing details, it also makes the `.pkg` to upload. See [Support/AppStore/README.md](Support/AppStore/README.md) for the full guide and the ready-to-paste App Store listing.
+
+### Direct and App Store with extensions
+
+```bash
+scripts/direct.sh --native
+scripts/appstore-companions.sh --native
+```
+
+Both expect the Notchako-Extensions repository next to this one, because they compile its shared SDK (NotchakoExtensionKit). Without a signing identity they make ad-hoc signed test builds for your own Mac. See [Distribution/README.md](Distribution/README.md) for signing, output folders and the other options.
 
 ### Straight from the terminal (for development)
 
@@ -157,8 +199,14 @@ pkill Notchako
 ## Tests
 
 ```bash
-swift test
+swift test                                                        # GitHub build
+NOTCHAKO_EDITION=appstore swift test                              # Mac App Store
+NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1 swift test   # App Store with extensions
+NOTCHAKO_EDITION=direct swift test                                # Direct
+python3 Distribution/test_configuration.py                        # what each edition compiles and links
 ```
+
+Give each edition its own `--scratch-path` so their build files do not mix.
 
 > **iCloud note:** if the project sits in an iCloud-synced folder (like `~/Documents`), code signing of the test bundle can fail because iCloud adds hidden file tags. Build the tests outside iCloud instead:
 >
@@ -182,7 +230,11 @@ Sources/
 │   ├── NowPlaying.swift       "Now Playing" model and controls (shared)
 │   ├── NowPlayingAdapter.swift  GitHub version: any app, via the MediaRemote helper
 │   ├── NowPlayingScripted.swift App Store version: Apple Music and Spotify, via Apple Events
-│   ├── AudioVisualizer.swift  Beat-synced bars (system audio → 4 frequency bands)
+│   ├── AudioVisualizer.swift  Beat-synced bars (4 frequency bands) and their fallback motion
+│   ├── AudioLevelTap.swift    GitHub and App Store versions: listens to system audio for the bars
+│   ├── ExtensionHost/         Direct and App Store with extensions: finds, trusts and talks to companion apps
+│   ├── Settings/Extensions/   The Extensions page and its cards
+│   ├── UI/ExtensionActivities/  What companions can ask the notch to show (the NotchWho mascot)
 │   ├── MusicViews.swift       Music player and the closed-notch "wings"
 │   ├── Layouts.swift          Widget options, layout profiles and saving
 │   ├── Notako.swift           Notako colours, Tako logo and note parsing
@@ -204,7 +256,7 @@ Sources/
     ├── FluidTextTransition.swift  Animated text replacement
     └── SoftEdgeMask.swift         Soft top/bottom fade mask
 Support/
-├── Info.plist             App identity, version, category and permission messages
+├── Info.plist             App identity, version, category and permission messages (GitHub and App Store)
 ├── AppStore/              Mac App Store sandbox rules, privacy manifest and publishing guide
 ├── Sounds/                Hover and click pop sounds (built into the app)
 ├── Notako/                Tako logo (SVG, built into the app)
@@ -217,12 +269,17 @@ Vendor/
 scripts/
 ├── bundle.sh              Builds Notchako.app (GitHub version)
 ├── appstore.sh            Builds, signs and packages the Mac App Store version
+├── appstore-companions.sh Builds the App Store version that works with extensions (never uploads)
+├── direct.sh              Builds and packages the Direct edition
 ├── appstore-screenshots.swift  Makes 2880×1800 App Store screenshots
 ├── build-adapter.sh       Builds the Now Playing helper framework
 └── make-icon.swift        Regenerates the icon files from Logo.png
+Configuration/             Identity, entitlements and build settings of Direct and App Store with extensions
+Distribution/              Edition build guide and build-graph checks
+docs/                      How the host side of extensions works
 Tests/
 ├── FluidMotionTests/      Number accuracy, carries and easing tests
-└── NotchakoTests/       Settings, notch sizing, battery alert, music and shelf tests
+└── NotchakoTests/         Settings, notch sizing, battery alert, music, shelf and extension tests
 ```
 
 ## Tuning the feel

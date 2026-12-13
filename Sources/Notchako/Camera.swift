@@ -11,13 +11,21 @@ import SwiftUI
 final class CameraController {
     enum Status { case idle, starting, running, denied, unavailable }
 
-    private(set) var status: Status = .idle
+    private(set) var status: Status = .idle {
+        didSet {
+            #if NOTCHWHO_EXTENSION
+            if status != oldValue { onUseChange?(status == .starting || status == .running) }
+            #endif
+        }
+    }
     @ObservationIgnored private let worker: any MirrorCaptureWorker
     @ObservationIgnored private let authorization: () -> AVAuthorizationStatus
     @ObservationIgnored private let requestAccess: (@escaping @Sendable (Bool) -> Void) -> Void
     @ObservationIgnored private var generation = 0
-    #if DIRECT_DISTRIBUTION
-    @ObservationIgnored var beforeStart: (() async -> Void)?
+    #if NOTCHWHO_EXTENSION
+    /// Told when the mirror starts or stops using the camera, so the NotchWho
+    /// companion can step aside (it runs in its own process).
+    @ObservationIgnored var onUseChange: ((Bool) -> Void)?
     #endif
     var session: AVCaptureSession { worker.session }
 
@@ -36,16 +44,7 @@ final class CameraController {
         generation += 1
         let request = generation
         status = .starting
-        #if DIRECT_DISTRIBUTION
-        Task { [weak self] in
-            guard let self else { return }
-            await self.beforeStart?()
-            guard self.generation == request else { return }
-            self.authorize(request: request)
-        }
-        #else
         authorize(request: request)
-        #endif
     }
 
     private func authorize(request: Int) {

@@ -58,6 +58,8 @@ import Testing
         #expect(NowPlayingParser.nextRepeatMode(after: 2) == 1)
     }
 
+    #if !EXTENSION_HOST
+    // The in-process tap only exists in builds without an extension host.
     @Test func bassHitLightsUpTheBassBar() {
         var peaks = [Float](repeating: 1e-4, count: 4)
         var smoothed = [Float](repeating: 0, count: 4)
@@ -74,6 +76,7 @@ import Testing
         #expect(levels[3] < levels[0])
         #expect(levels.allSatisfy { (0...1).contains($0) })
     }
+    #endif
 
     @MainActor @Test func musicPrefsDefaultOn() {
         let prefs = Preferences(store: UserDefaults(suiteName: "music-test-\(UUID())")!)
