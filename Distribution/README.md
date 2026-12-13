@@ -90,7 +90,7 @@ In the release configuration `scripts/direct.sh` runs `strip -x` on the executab
 
 The Direct bundle carries the shipped App Store privacy manifest (`Support/AppStore/PrivacyInfo.xcprivacy`). Direct is not distributed through the App Store, so Apple does not review that file for it.
 
-`scripts/direct.sh` and `scripts/appstore-companions.sh` record the real SDK version in the executable; see [SDK version in the executable](#sdk-version-in-the-executable).
+Every edition records the same SDK version in the executable; see [SDK version in the executable](#sdk-version-in-the-executable).
 
 ### Debug builds (`--debug`)
 
@@ -152,14 +152,16 @@ TEAM_ID=ABCDE12345 APPSTORE_COMPANIONS_SIGN_IDENTITY='Apple Development: Your Na
 
 ## SDK version in the executable
 
-Swift Package Manager passes the SDK to the linker as `--sysroot`. With that spelling the linker does not read the SDK's version and writes the deployment target instead, so `vtool -show-build` reported `minos 15.0` and `sdk 15.0` for every edition, including the commit before this work, although the SDK in use was newer. Passing the same SDK once more as `-isysroot` to the link step records the real SDK version and leaves the minimum macOS version at 15.0:
+Swift Package Manager passes the SDK to the linker as `--sysroot`. With that spelling the linker does not read the SDK's version and writes the deployment target instead, so `vtool -show-build` reports `minos 15.0` and `sdk 15.0` for every edition, including the commit before this work, although the SDK in use is newer.
+
+All scripts keep it that way on purpose. The SDK version an app records decides which newer system behaviours macOS applies to it, so recording a newer SDK can change how the app looks and behaves. Passing the SDK once more as `-isysroot` to the link step would record the real version without changing the minimum macOS version:
 
 ```sh
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
 swift build … -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$SDK"
 ```
 
-`scripts/direct.sh` and `scripts/appstore-companions.sh` do this. `scripts/appstore.sh` and `scripts/xcode-build.sh` do not, so the shipped App Store build still records `sdk 15.0`. The SDK version an app records decides which newer system behaviours macOS applies to it, so a build that records a newer SDK can look or behave differently from one that records 15.0. Compare the two side by side before relying on it.
+Make that change in every script at once (`appstore.sh`, `direct.sh`, `appstore-companions.sh`), and only after comparing the app side by side with the current build.
 
 ## Verifier: `scripts/verify-distribution.sh`
 

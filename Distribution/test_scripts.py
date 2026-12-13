@@ -28,7 +28,7 @@ UNCHANGED = ["scripts/appstore.sh", "scripts/bundle.sh"]
 UNCHANGED_FOLDERS = ["Support/AppStore"]
 SHIPPED_PRIVACY = "Support/AppStore/PrivacyInfo.xcprivacy"
 COMPANIONS_PRIVACY = "Support/AppStore-Companions/PrivacyInfo.xcprivacy"
-# What the linker needs to record the real SDK version instead of the deployment target.
+# Extra linker flags that would change the recorded SDK version; no script may use them.
 SDK_FLAG = "-Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc \"$SDK\""
 SIGNING_VARIABLES = {"DIRECT_SIGN_IDENTITY", "APPSTORE_COMPANIONS_SIGN_IDENTITY", "TEAM_ID", "NOTCHAKO_BUILD_ROOT"}
 # Placeholders used in comments; any other ten character team in an identity is a real one.
@@ -164,12 +164,14 @@ class ScriptTests(unittest.TestCase):
         # The group must belong to the team that really signed the app.
         self.assertIn("TeamIdentifier=", source)
 
-    def test_extension_host_scripts_record_the_real_sdk_version(self):
+    def test_extension_host_scripts_keep_the_shipped_linker_flags(self):
+        # Every edition links like scripts/appstore.sh, so all of them record the
+        # same SDK version and get the same system behaviour and look.
         for name in ["appstore-companions.sh", "direct.sh"]:
             with self.subTest(script=name):
                 source = (SCRIPTS / name).read_text()
-                self.assertIn('SDK="$(xcrun --sdk macosx --show-sdk-path)"', source)
-                self.assertIn(SDK_FLAG, " ".join(source.split()))
+                self.assertNotIn("-isysroot", source)
+                self.assertNotIn(SDK_FLAG, " ".join(source.split()))
                 # The minimum macOS version is not touched.
                 self.assertNotIn("macosx-version-min", source)
                 self.assertNotIn("-target", source)

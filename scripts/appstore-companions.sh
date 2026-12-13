@@ -71,12 +71,9 @@ trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Notchako.app"
 
 echo "Building Notchako $VERSION ($BUILD), App Store variant with companions, for local validation…"
-# SwiftPM hands the SDK to the linker as --sysroot, so the linker records the
-# deployment target (15.0) as the SDK version. Giving the same SDK as -isysroot
-# records the real one. The minimum macOS version stays 15.0.
-SDK="$(xcrun --sdk macosx --show-sdk-path)"
-FLAGS=(-c release --scratch-path "$SCRATCH"
-       -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$SDK")
+# Same linker flags as scripts/appstore.sh, so every edition records the same
+# SDK version and gets the same system behaviour and look.
+FLAGS=(-c release --scratch-path "$SCRATCH")
 if (( ! NATIVE )); then FLAGS+=(--arch arm64 --arch x86_64); fi
 NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1 swift build "${FLAGS[@]}"
 BIN="$(NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1 swift build "${FLAGS[@]}" --show-bin-path)/Notchako"
