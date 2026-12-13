@@ -68,7 +68,10 @@ if extensionHost {
         kitPackage = URL(fileURLWithPath: path).lastPathComponent
         kitDependencies = [.package(path: path)]
     }
-    kitProducts = (["NotchakoExtensionKit", "BrowserLiveAudioContract"] + (notchWhoExtension ? ["NotchWhoContract"] : []))
+    // The runtime finds, checks and talks to companions. NotchWho's contract
+    // is linked only where NotchWho is approved (Direct).
+    kitProducts = (["NotchakoExtensionKit", "NotchakoExtensionRuntime", "BrowserLiveAudioContract"]
+        + (notchWhoExtension ? ["NotchWhoContract"] : []))
         .map { .product(name: $0, package: kitPackage) }
 }
 

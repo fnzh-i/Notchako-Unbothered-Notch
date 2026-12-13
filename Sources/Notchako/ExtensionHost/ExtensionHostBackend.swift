@@ -19,7 +19,12 @@ struct ExtensionBackendReport: Equatable, Sendable {
     var permissions: [ExtensionPermission: ExtensionPermissionStatus] = [:]
     /// One short line from the companion (`ExtensionStatusReport.message`).
     var detail: String?
+    /// The companion's machine-readable reason (`ExtensionStatusReport.detail`).
+    var statusDetail: String?
     var lastError: ExtensionError?
+    /// The user quit the companion. It is not started again until the user acts
+    /// on it or Notchako starts again.
+    var quitByUser = false
 
     init(id: ExtensionIdentifier) { self.id = id }
 
@@ -44,6 +49,8 @@ struct ExtensionBackendReport: Equatable, Sendable {
 /// - A connection that ends for any reason (goodbye, crash, turned off, a new
 ///   session) is reported once through `onDisconnect`, before a later
 ///   `onStatusChange` shows the new link state.
+/// - Nothing is ever started again after the user quit a companion, until
+///   `noteUserAction` or a new `start`.
 @MainActor
 protocol ExtensionHostBackend: AnyObject {
     /// Discovery or connection facts changed for one extension.
@@ -52,15 +59,22 @@ protocol ExtensionHostBackend: AnyObject {
     var onEvent: ((ExtensionIdentifier, ExtensionEvent) -> Void)? { get set }
     /// The companion's connection ended. Everything from that session is stale.
     var onDisconnect: ((ExtensionIdentifier) -> Void)? { get set }
+    /// The Mac woke and the companion was told to resume: clients repeat what they want.
+    var onResume: ((ExtensionIdentifier) -> Void)? { get set }
 
     func start(descriptors: [ExtensionDescriptor])
     /// Says goodbye to every connected companion and stops looking.
     func stop()
+    /// Waits, at most `timeout` seconds, for the goodbyes `stop` started.
+    func waitUntilStopped(timeout: TimeInterval) async
     /// Looks again (for example when the Extensions page opens).
     func refresh()
     func setPreference(_ preference: ExtensionLifecycle.Preference, for id: ExtensionIdentifier)
     /// Whether the host wants this companion running right now.
     func setNeeded(_ needed: Bool, for id: ExtensionIdentifier)
+    /// The user clicked something for this extension (an action on its page).
+    /// Lifts the hold after the user quit the companion or a start failed.
+    func noteUserAction(for id: ExtensionIdentifier)
     /// Queues a command. `replaceable` lets a newer command of the same topic
     /// replace an unsent older one. Returns false when it cannot be delivered
     /// (not installed, not enabled, not trusted).
@@ -71,14 +85,15 @@ protocol ExtensionHostBackend: AnyObject {
     func open(_ id: ExtensionIdentifier, settings: Bool)
 }
 
-/// The backend shipped until discovery and transport exist: it never finds,
-/// launches or sends anything, so every extension reads Not installed. It
-/// starts no timer and observes nothing.
+/// A backend that never finds, launches or sends anything, so every extension
+/// reads Not installed. It starts no timer and observes nothing. Tests use it;
+/// the app uses `RuntimeExtensionBackend`.
 @MainActor
 final class InertExtensionBackend: ExtensionHostBackend {
     var onStatusChange: ((ExtensionBackendReport) -> Void)?
     var onEvent: ((ExtensionIdentifier, ExtensionEvent) -> Void)?
     var onDisconnect: ((ExtensionIdentifier) -> Void)?
+    var onResume: ((ExtensionIdentifier) -> Void)?
 
     private var descriptors: [ExtensionDescriptor] = []
 
@@ -88,6 +103,7 @@ final class InertExtensionBackend: ExtensionHostBackend {
     }
 
     func stop() { descriptors = [] }
+    func waitUntilStopped(timeout: TimeInterval) async {}
 
     func refresh() {
         for descriptor in descriptors { onStatusChange?(.notInstalled(descriptor.id)) }
@@ -95,6 +111,7 @@ final class InertExtensionBackend: ExtensionHostBackend {
 
     func setPreference(_ preference: ExtensionLifecycle.Preference, for id: ExtensionIdentifier) {}
     func setNeeded(_ needed: Bool, for id: ExtensionIdentifier) {}
+    func noteUserAction(for id: ExtensionIdentifier) {}
     func send(_ command: ExtensionCommand, to id: ExtensionIdentifier, replaceable: Bool) -> Bool { false }
     func open(_ id: ExtensionIdentifier, settings: Bool) {}
 }
@@ -117,5 +134,7 @@ struct ExtensionChannel {
     }
 
     func setNeeded(_ needed: Bool) { backend?.setNeeded(needed, for: id) }
+    /// Call before acting on a click, so a companion the user quit may start again.
+    func userActed() { backend?.noteUserAction(for: id) }
     func open(settings: Bool) { backend?.open(id, settings: settings) }
 }

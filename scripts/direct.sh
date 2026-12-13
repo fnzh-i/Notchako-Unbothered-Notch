@@ -1,48 +1,110 @@
 #!/bin/bash
 # Local packaging by default. Signing does not submit or notarize anything.
+#
+#   scripts/direct.sh [--native] [--debug]
+#
+# --native builds for this Mac only instead of a universal app.
+# --debug builds the debug configuration for local trials with companion apps:
+# debug builds accept unsigned companions of the same user, release builds only
+# trust companions signed by the same team. Never distribute a debug build.
+#
+# DIRECT_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" signs with a
+# Developer ID and adds the app group "<TEAM_ID>.dev.fnsh.notchako", which is how
+# companions find this app. TEAM_ID comes from the environment or, when unset,
+# from the brackets at the end of the identity. Ad-hoc builds get no app group.
+#
+# NOTCHAKO_BUILD_ROOT moves all output (default: build/ in this repository).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+usage() { echo "Usage: scripts/direct.sh [--native] [--debug]" >&2; exit 2; }
 NATIVE=0
-if [[ "${1:-}" == "--native" ]]; then NATIVE=1; shift; fi
-if (( $# )); then echo "Usage: scripts/direct.sh [--native]" >&2; exit 2; fi
+CONFIGURATION=release
+while (( $# )); do
+  case "$1" in
+    --native) NATIVE=1 ;;
+    --debug) CONFIGURATION=debug ;;
+    *) usage ;;
+  esac
+  shift
+done
 IDENTITY="${DIRECT_SIGN_IDENTITY:--}"
 if [[ "$IDENTITY" != "-" && "$IDENTITY" != "Developer ID Application:"* ]]; then
   echo "DIRECT_SIGN_IDENTITY must name a Developer ID Application certificate." >&2; exit 2
 fi
-SCRATCH="$PWD/build/Direct/swiftpm"
-OUT_APP="$PWD/build/Direct/Notchako Direct.app"
-OUT_ZIP="$PWD/build/Direct/Notchako-Direct.zip"
+if [[ "$IDENTITY" != "-" && "$CONFIGURATION" == debug ]]; then
+  echo "Debug builds trust unsigned companions, so they are only signed ad-hoc. Drop --debug or DIRECT_SIGN_IDENTITY." >&2; exit 2
+fi
+TEAM=""
+if [[ "$IDENTITY" != "-" ]]; then
+  BRACKETS=""
+  if [[ "$IDENTITY" =~ \(([^()]*)\)$ ]]; then BRACKETS="${BASH_REMATCH[1]}"; fi
+  TEAM="${TEAM_ID:-$BRACKETS}"
+  if [[ ! "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
+    echo "Set TEAM_ID to the 10 character Team ID, or use an identity that ends in (TEAMID)." >&2; exit 2
+  fi
+  if [[ -n "$BRACKETS" && "$BRACKETS" != "$TEAM" ]]; then
+    echo "DIRECT_SIGN_IDENTITY belongs to a different team than TEAM_ID." >&2; exit 2
+  fi
+fi
+# Direct is an extension host: it compiles the shared SDK from the sibling
+# Notchako-Extensions checkout unless a pinned commit is chosen instead.
+if [[ -z "${NOTCHAKO_EXTENSIONKIT_URL:-}" ]]; then
+  KIT="${NOTCHAKO_EXTENSIONKIT_PATH:-../Notchako-Extensions/Packages/NotchakoExtensionKit}"
+  if [[ ! -f "$KIT/Package.swift" ]]; then
+    echo "NotchakoExtensionKit not found at $KIT. Check out Notchako-Extensions next to this repository, or set NOTCHAKO_EXTENSIONKIT_PATH." >&2
+    exit 1
+  fi
+fi
+
+BUILD_ROOT="${NOTCHAKO_BUILD_ROOT:-$PWD/build}"
+mkdir -p "$BUILD_ROOT"
+BUILD_ROOT="$(cd "$BUILD_ROOT" && pwd)"
+if [[ "$CONFIGURATION" == debug ]]; then
+  OUT="$BUILD_ROOT/Direct-Debug"
+  ZIP_NAME=Notchako-Direct-Debug.zip
+else
+  OUT="$BUILD_ROOT/Direct"
+  ZIP_NAME=Notchako-Direct.zip
+fi
+SCRATCH="$BUILD_ROOT/Direct/swiftpm"
+OUT_APP="$OUT/Notchako Direct.app"
+OUT_ZIP="$OUT/$ZIP_NAME"
+mkdir -p "$OUT"
 # Sign outside synced folders: Finder tags added during assembly invalidate signatures.
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/notchako-direct.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Notchako Direct.app"
-FLAGS=(-c release --scratch-path "$SCRATCH")
+FLAGS=(-c "$CONFIGURATION" --scratch-path "$SCRATCH")
 if (( ! NATIVE )); then FLAGS+=(--arch arm64 --arch x86_64); fi
 NOTCHAKO_EDITION=direct swift build "${FLAGS[@]}"
 BIN="$(NOTCHAKO_EDITION=direct swift build "${FLAGS[@]}" --show-bin-path)/Notchako"
-# Preserve the existing Direct music implementation; don't weaken runtime protections.
-scripts/build-adapter.sh
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Notchako"
-# Drop local symbol tables (about 60% of the binary); global symbols stay for crash logs.
-strip -x "$APP/Contents/MacOS/Notchako"
+if [[ "$CONFIGURATION" == release ]]; then
+  # Drop local symbol tables (about 60% of the binary); global symbols stay for crash logs.
+  strip -x "$APP/Contents/MacOS/Notchako"
+fi
 cp Configuration/Direct-Info.plist "$APP/Contents/Info.plist"
 cp Support/AppIcon.icns "$APP/Contents/Resources/"
 cp Support/AppStore/PrivacyInfo.xcprivacy "$APP/Contents/Resources/"
-cp Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl "$APP/Contents/Resources/"
-cp -R build/MediaRemoteAdapter.framework "$APP/Contents/Frameworks/"
 xattr -cr "$APP"
+# The app group needs the Team ID, so it goes into a copy, never the file in the repository.
+ENTITLEMENTS="$STAGE/Direct.entitlements"
+cp Configuration/Direct.entitlements "$ENTITLEMENTS"
+if [[ -n "$TEAM" ]]; then
+  /usr/libexec/PlistBuddy -c 'Add :com.apple.security.application-groups array' \
+    -c "Add :com.apple.security.application-groups:0 string $TEAM.dev.fnsh.notchako" "$ENTITLEMENTS" >/dev/null
+fi
 SIGN=(--force --options runtime --sign "$IDENTITY")
 [[ "$IDENTITY" == "-" ]] || SIGN+=(--timestamp)
-codesign "${SIGN[@]}" "$APP/Contents/Frameworks/MediaRemoteAdapter.framework"
-codesign "${SIGN[@]}" --entitlements Configuration/Direct.entitlements "$APP"
+codesign "${SIGN[@]}" --entitlements "$ENTITLEMENTS" "$APP"
 scripts/verify-distribution.sh direct "$APP"
 # ZIP bytes remain stable even if a sync provider later attaches FinderInfo to
 # the ZIP file itself. Never archive the convenience copy in the synced checkout.
-ditto -c -k --norsrc --keepParent "$APP" "$STAGE/Notchako-Direct.zip"
-cp -X "$STAGE/Notchako-Direct.zip" "$OUT_ZIP"
+ditto -c -k --norsrc --keepParent "$APP" "$STAGE/$ZIP_NAME"
+cp -X "$STAGE/$ZIP_NAME" "$OUT_ZIP"
 mkdir "$STAGE/readback"
 ditto -x -k "$OUT_ZIP" "$STAGE/readback"
 scripts/verify-distribution.sh direct "$STAGE/readback/Notchako Direct.app"
@@ -51,8 +113,11 @@ shasum -a 256 "$OUT_ZIP"
 rm -rf "$OUT_APP"
 ditto "$APP" "$OUT_APP"
 echo "Convenience copy: $OUT_APP (sync metadata can invalidate this copy; extract the ZIP outside synced folders)."
+if [[ "$CONFIGURATION" == debug ]]; then
+  echo "Debug build for local trials with companion apps: it accepts unsigned companions of the same user. Never distribute it."
+fi
 if [[ "$IDENTITY" == "-" ]]; then
   echo "Local ad-hoc build only. Developer ID signing and notarization are required before distribution."
 else
-  echo "Developer ID signed. Not submitted or notarized. See Distribution/README.md."
+  echo "Developer ID signed with app group $TEAM.dev.fnsh.notchako. Not submitted or notarized. See Distribution/README.md."
 fi

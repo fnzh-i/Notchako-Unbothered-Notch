@@ -9,10 +9,11 @@ import NotchWhoContract
 /// The one place the app talks to companion extensions. It knows the approved
 /// extensions of this edition, keeps the user's on/off choice for each, routes
 /// companion events to the typed clients and owns the activity coordinator.
-/// Discovery and transport sit behind `ExtensionHostBackend`.
+/// Discovery and transport sit behind `ExtensionHostBackend`
+/// (`RuntimeExtensionBackend` in the app).
 ///
-/// With no companion installed it does nothing at all: no timer, no socket, no
-/// launch, no permission prompt.
+/// With no companion installed or turned on it does nothing at all: no timer,
+/// no socket, no launch, no permission prompt.
 @Observable
 @MainActor
 final class ExtensionHost {
@@ -27,6 +28,39 @@ final class ExtensionHost {
         [BrowserLiveAudioExtension.descriptor]
         #endif
     }
+
+    /// Contract events each companion may send, on top of the kit's own.
+    nonisolated static func eventTopics(for id: ExtensionIdentifier) -> Set<String> {
+        switch id {
+        #if NOTCHWHO_EXTENSION
+        case NotchWhoExtension.identifier: [NotchWhoPhaseEvent.topic, NotchWhoStatusEvent.topic]
+        #endif
+        case BrowserLiveAudioExtension.identifier:
+            [AudioLevelsEvent.topic, NowPlayingEvent.topic, NowPlayingArtworkEvent.topic]
+        default: []
+        }
+    }
+
+    /// The bundle identifier the hello names. Informational only: companions
+    /// trust the connection's code signature, not this.
+    nonisolated static var hostBundleIdentifier: String {
+        if let own = Bundle.main.bundleIdentifier, NotchakoHost.bundleIdentifiers.contains(own) { return own }
+        #if DIRECT_DISTRIBUTION
+        return "dev.fnsh.notchako.direct"
+        #else
+        return "dev.fnsh.notchako"
+        #endif
+    }
+
+    /// The app's own backend: finds, checks, starts and talks to companions.
+    static func makeBackend() -> RuntimeExtensionBackend {
+        RuntimeExtensionBackend(environment: .live(hostVersion: ExtensionVersion(AppInfo.version) ?? ExtensionVersion(1),
+                                                   hostBundleIdentifier: hostBundleIdentifier,
+                                                   eventTopics: { eventTopics(for: $0) }))
+    }
+
+    /// Longest wait for companions to hear goodbye when Notchako quits.
+    nonisolated static let quitWait: TimeInterval = 1.5
 
     nonisolated static var policies: [ExtensionIdentifier: ExtensionActivityPolicy] {
         var policies = [BrowserLiveAudioExtension.identifier: ExtensionActivityPolicy.browserLiveAudio]
@@ -51,20 +85,25 @@ final class ExtensionHost {
     @ObservationIgnored private let backend: any ExtensionHostBackend
     @ObservationIgnored private let store: ExtensionPreferenceStore
     @ObservationIgnored private let clock: @Sendable () -> TimeInterval
+    @ObservationIgnored private let reveal: (URL) -> Void
     @ObservationIgnored private var reports: [ExtensionIdentifier: ExtensionBackendReport] = [:]
     @ObservationIgnored private var expiryWork: DispatchWorkItem?
 
-    /// `nil` arguments mean the inert backend, this edition's preferences and its allow-list.
+    /// `nil` arguments mean the app's real backend, this edition's preferences and its allow-list.
+    /// `sessionGrace` is how long NotchWho stays wanted after its activity ends.
     init(backend: (any ExtensionHostBackend)? = nil,
          preferences: ExtensionPreferenceStore? = nil,
          descriptors: [ExtensionDescriptor]? = nil,
-         clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        let backend = backend ?? InertExtensionBackend()
+         clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         sessionGrace: TimeInterval = 10,
+         reveal: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }) {
+        let backend = backend ?? Self.makeBackend()
         let preferences = preferences ?? ExtensionPreferenceStore()
         let descriptors = descriptors ?? Self.approvedDescriptors
         self.backend = backend
         store = preferences
         self.clock = clock
+        self.reveal = reveal
         statuses = descriptors.map {
             ExtensionStatus(descriptor: $0, report: .notInstalled($0.id), preference: preferences.preference(for: $0.id))
         }
@@ -72,7 +111,8 @@ final class ExtensionHost {
         coordinator = ExtensionActivityCoordinator(policies: policies, clock: clock)
         #if NOTCHWHO_EXTENSION
         notchWho = NotchWhoExtensionClient(coordinator: coordinator,
-                                           channel: ExtensionChannel(id: NotchWhoExtension.identifier, backend: backend))
+                                           channel: ExtensionChannel(id: NotchWhoExtension.identifier, backend: backend),
+                                           grace: sessionGrace)
         #endif
         liveAudio = LiveAudioExtensionClient(channel: ExtensionChannel(id: BrowserLiveAudioExtension.identifier,
                                                                        backend: backend), clock: clock)
@@ -87,6 +127,7 @@ final class ExtensionHost {
         backend.onStatusChange = { [weak self] report in self?.apply(report) }
         backend.onEvent = { [weak self] id, event in self?.received(event, from: id) }
         backend.onDisconnect = { [weak self] id in self?.disconnected(id) }
+        backend.onResume = { [weak self] id in self?.resumed(id) }
         // Preferences first, so nothing is started for an extension that is off.
         for status in statuses { backend.setPreference(status.lifecycle.preference, for: status.id) }
         backend.start(descriptors: statuses.map(\.descriptor))
@@ -100,9 +141,17 @@ final class ExtensionHost {
         backend.onStatusChange = nil
         backend.onEvent = nil
         backend.onDisconnect = nil
+        backend.onResume = nil
         for status in statuses { disconnected(status.id) }
         expiryWork?.cancel()
         expiryWork = nil
+    }
+
+    /// `stop`, then a short bounded wait so every companion hears the goodbye
+    /// before Notchako quits.
+    func stopAndWait() async {
+        stop()
+        await backend.waitUntilStopped(timeout: Self.quitWait)
     }
 
     func refresh() {
@@ -134,12 +183,21 @@ final class ExtensionHost {
     /// Shows the companion's own settings window. Only ever called after a click.
     func openSettings(for id: ExtensionIdentifier) {
         guard status(of: id) != nil else { return }
+        #if NOTCHWHO_EXTENSION
+        // NotchWho stays wanted for a moment after this, like after a test.
+        if id == NotchWhoExtension.identifier {
+            notchWho.openSettings()
+            return
+        }
+        #endif
+        backend.noteUserAction(for: id)
         backend.open(id, settings: true)
     }
 
     /// The companion asks for the permission itself, in its own name, after this click.
     func requestPermission(_ permission: ExtensionPermission, for id: ExtensionIdentifier) {
         guard let status = status(of: id), status.descriptor.permissions.contains(permission) else { return }
+        backend.noteUserAction(for: id)
         let sent = (try? ExtensionCommand(ExtensionLifecycleCommand(action: .requestPermission, permission: permission)))
             .map { backend.send($0, to: id, replaceable: false) } ?? false
         // Not connected: its window explains the permission and asks for it.
@@ -148,7 +206,7 @@ final class ExtensionHost {
 
     func revealInFinder(_ id: ExtensionIdentifier) {
         guard let location = status(of: id)?.location else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([location])
+        reveal(location)
     }
 
     // MARK: From the backend
@@ -189,6 +247,18 @@ final class ExtensionHost {
         case NotchWhoExtension.identifier: notchWho.companionConnected()
         #endif
         case BrowserLiveAudioExtension.identifier: liveAudio.companionConnected()
+        default: break
+        }
+    }
+
+    /// After wake: the companion resumed, so each client repeats what it wants.
+    private func resumed(_ id: ExtensionIdentifier) {
+        guard status(of: id)?.isEnabled == true else { return }
+        switch id {
+        #if NOTCHWHO_EXTENSION
+        case NotchWhoExtension.identifier: notchWho.companionResumed()
+        #endif
+        case BrowserLiveAudioExtension.identifier: liveAudio.companionResumed()
         default: break
         }
     }

@@ -10,8 +10,8 @@ import NotchWhoContract
 final class NotchWhoExtensionClient {
     nonisolated static let identifier = NotchWhoExtension.identifier
     /// How long the companion stays wanted after its activity ends, so a quick
-    /// second try does not relaunch it.
-    nonisolated static let defaultGrace: TimeInterval = 15
+    /// second try does not relaunch it (architecture section 10).
+    nonisolated static let defaultGrace: TimeInterval = 10
 
     /// What the mascot shows. `.idle` when nothing is presented.
     private(set) var phase: NotchWhoPhase = .idle
@@ -73,6 +73,11 @@ final class NotchWhoExtensionClient {
         if hostCameraInUse { channel.send(NotchWhoCommand(action: .hostCameraBusy)) }
     }
 
+    /// The Mac woke and the companion resumed: repeat who holds the camera.
+    func companionResumed() {
+        channel.send(NotchWhoCommand(action: hostCameraInUse ? .hostCameraBusy : .hostCameraFree), replaceable: true)
+    }
+
     func companionDisconnected() {
         // The coordinator already dropped the activities; this covers a phase
         // that arrived without one still being on screen.
@@ -84,6 +89,7 @@ final class NotchWhoExtensionClient {
 
     /// Runs one verification session. Only ever called after a click.
     func startTest() {
+        channel.userActed()
         want()
         channel.send(NotchWhoCommand(action: .startTest))
         releaseAfterGrace()
@@ -95,8 +101,18 @@ final class NotchWhoExtensionClient {
 
     /// Shows NotchWho's own setup window.
     func openEnrollment() {
+        channel.userActed()
         want()
         if !channel.send(NotchWhoCommand(action: .openEnrollment)) { channel.open(settings: true) }
+        releaseAfterGrace()
+    }
+
+    /// Shows NotchWho's own settings window.
+    func openSettings() {
+        channel.userActed()
+        want()
+        let command = ExtensionLifecycleCommand(action: .openSettings)
+        if !channel.send(command) { channel.open(settings: true) }
         releaseAfterGrace()
     }
 

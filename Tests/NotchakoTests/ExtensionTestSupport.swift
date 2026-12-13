@@ -10,6 +10,7 @@ final class RecordingBackend: ExtensionHostBackend {
     var onStatusChange: ((ExtensionBackendReport) -> Void)?
     var onEvent: ((ExtensionIdentifier, ExtensionEvent) -> Void)?
     var onDisconnect: ((ExtensionIdentifier) -> Void)?
+    var onResume: ((ExtensionIdentifier) -> Void)?
 
     private(set) var started: [ExtensionIdentifier] = []
     private(set) var stops = 0
@@ -19,11 +20,14 @@ final class RecordingBackend: ExtensionHostBackend {
     private(set) var neededChanges: [(ExtensionIdentifier, Bool)] = []
     private(set) var sent: [(id: ExtensionIdentifier, command: ExtensionCommand, replaceable: Bool)] = []
     private(set) var opened: [(ExtensionIdentifier, Bool)] = []
+    private(set) var userActions: [ExtensionIdentifier] = []
     /// What `send` answers: true while the pretend companion is connected.
     var delivers = false
 
     func start(descriptors: [ExtensionDescriptor]) { started = descriptors.map(\.id) }
     func stop() { stops += 1 }
+    func waitUntilStopped(timeout: TimeInterval) async {}
+    func noteUserAction(for id: ExtensionIdentifier) { userActions.append(id) }
     func refresh() { refreshes += 1 }
     func setPreference(_ preference: ExtensionLifecycle.Preference, for id: ExtensionIdentifier) {
         preferences[id] = preference
@@ -83,7 +87,7 @@ func makeTestHost(backend: RecordingBackend? = nil, clock: TestClock = TestClock
     let backend = backend ?? RecordingBackend()
     let defaults = UserDefaults(suiteName: "notchako.tests.extensions.\(UUID().uuidString)")!
     let host = ExtensionHost(backend: backend, preferences: ExtensionPreferenceStore(defaults: defaults),
-                             descriptors: descriptors, clock: clock.function)
+                             descriptors: descriptors, clock: clock.function, reveal: { _ in })
     return (host, backend, defaults)
 }
 

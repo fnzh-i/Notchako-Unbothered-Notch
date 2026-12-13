@@ -33,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await self.model.camera.stopAndWait()
             // A companion serves one Notchako at a time: let the other edition have it.
             self.model.audioLevels.setActive(false)
-            self.model.extensions.stop()
+            await self.model.extensions.stopAndWait()
             self.controller?.hideForEditionHandoff()
         }
         #endif
@@ -46,6 +46,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Wait for the notch to appear on screen, then say hello.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [model] in model.launchHaptic() }
     }
+
+    #if EXTENSION_HOST
+    /// Companions hear goodbye before Notchako goes, with a short bounded wait.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.extensions.isStarted else { return .terminateNow }
+        #if NOTCHWHO_EXTENSION
+        model.extensions.notchWho.cancel()
+        #endif
+        Task { @MainActor [model] in
+            await model.extensions.stopAndWait()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+    #endif
 
     func applicationWillTerminate(_ notification: Notification) {
         #if NOTCHWHO_EXTENSION

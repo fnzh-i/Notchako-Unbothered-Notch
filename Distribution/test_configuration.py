@@ -105,8 +105,8 @@ class DistributionConfigurationTests(unittest.TestCase):
                 self.assertEqual(products(targets["Notchako"]), set())
                 self.assertEqual(products(targets["NotchakoTests"]), set())
         expected = {
-            COMPANIONS: {"NotchakoExtensionKit", "BrowserLiveAudioContract"},
-            DIRECT: {"NotchakoExtensionKit", "BrowserLiveAudioContract", "NotchWhoContract"},
+            COMPANIONS: {"NotchakoExtensionKit", "NotchakoExtensionRuntime", "BrowserLiveAudioContract"},
+            DIRECT: {"NotchakoExtensionKit", "NotchakoExtensionRuntime", "BrowserLiveAudioContract", "NotchWhoContract"},
         }
         for variant, kit_products in expected.items():
             with self.subTest(variant=variant):
@@ -115,9 +115,28 @@ class DistributionConfigurationTests(unittest.TestCase):
                 (local,) = dependency["fileSystem"]
                 self.assertTrue(local["path"].endswith("Notchako-Extensions/Packages/NotchakoExtensionKit"))
                 targets = {t["name"]: t for t in description["targets"]}
+                # Exactly these, and nothing else from the kit.
                 self.assertEqual(products(targets["Notchako"]), kit_products)
-                # Never the runtime yet, and never anything else from the kit.
-                self.assertNotIn("NotchakoExtensionRuntime", products(targets["Notchako"]))
+                self.assertEqual(products(targets["NotchakoTests"]), kit_products)
+
+    def test_runtime_only_in_extension_hosts(self):
+        for variant in VARIANTS:
+            with self.subTest(variant=variant):
+                targets = graph(variant)
+                linked = products(targets["Notchako"]) | products(targets["NotchakoTests"])
+                self.assertEqual("NotchakoExtensionRuntime" in linked, variant in EXTENSION_HOSTS)
+
+    def test_notchwho_only_in_direct(self):
+        # App Store builds never list or compile experimental extensions.
+        for variant in VARIANTS:
+            with self.subTest(variant=variant):
+                targets = graph(variant)
+                for name in ["Notchako", "NotchakoTests"]:
+                    self.assertEqual("NOTCHWHO_EXTENSION" in defines(targets[name]), variant == DIRECT)
+                    self.assertEqual("NotchWhoContract" in products(targets[name]), variant == DIRECT)
+                if variant != DIRECT:
+                    self.assertIn("ExtensionHost/NotchWho" if variant in EXTENSION_HOSTS else "ExtensionHost",
+                                  targets["Notchako"]["exclude"])
 
     def test_kit_can_be_pinned_to_one_commit(self):
         revision = "0123456789abcdef0123456789abcdef01234567"

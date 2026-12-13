@@ -12,7 +12,11 @@ struct ExtensionStatus: Identifiable, Equatable {
     var permissions: [ExtensionPermission: ExtensionPermissionStatus]
     /// One short line for the troubleshooting text.
     var detail: String?
+    /// The companion's machine-readable reason for its own state.
+    var statusDetail: String?
     var lastError: ExtensionError?
+    /// The user quit the companion; Notchako leaves it alone until the user acts.
+    var quitByUser: Bool
 
     var id: ExtensionIdentifier { descriptor.id }
     var state: ExtensionLifecycleState { lifecycle.state }
@@ -29,7 +33,9 @@ struct ExtensionStatus: Identifiable, Equatable {
         isRunning = report.isRunning
         permissions = report.permissions
         detail = report.detail
+        statusDetail = report.statusDetail
         lastError = report.lastError
+        quitByUser = report.quitByUser
     }
 }
 

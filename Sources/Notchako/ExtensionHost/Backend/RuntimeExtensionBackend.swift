@@ -1,0 +1,525 @@
+import Foundation
+import NotchakoExtensionKit
+import NotchakoExtensionRuntime
+
+/// Everything the real backend needs from the outside world. Tests replace
+/// each part with a fake; `live` is what the app uses.
+struct ExtensionBackendEnvironment {
+    /// What the hello says about this app.
+    var host: ExtensionHostIdentity
+    var validator: ExtensionSecurityValidator
+    var locator: any ExtensionLocating
+    var opener: any ExtensionAppOpening
+    var workspace: any ExtensionWorkspaceWatching
+    var connector: any ExtensionConnecting = ExtensionSocketConnector()
+    /// Clock and time limits of every connection.
+    var options = ExtensionConnectionOptions()
+    var socketDirectory: @Sendable () throws -> URL
+    /// Contract events each extension may send, on top of the kit's own.
+    var eventTopics: @Sendable (ExtensionIdentifier) -> Set<String> = { _ in [] }
+    /// Most commands kept for a companion that is still starting.
+    var pendingLimit = 32
+
+    /// False when this build cannot check any companion's signature: a release
+    /// build without a team identity trusts nobody.
+    var canVerify: Bool {
+        validator.policy != .release || validator.ownTeamIdentifier != nil
+    }
+
+    @MainActor
+    static func live(hostVersion: ExtensionVersion, hostBundleIdentifier: String,
+                     eventTopics: @escaping @Sendable (ExtensionIdentifier) -> Set<String>) -> ExtensionBackendEnvironment {
+        #if DEBUG
+        // Debug builds of both sides accept unsigned peers of the same user
+        // (architecture section 11). Release builds never compile this.
+        let validator = ExtensionSecurityValidator(policy: .development())
+        #else
+        let validator = ExtensionSecurityValidator()
+        #endif
+        return ExtensionBackendEnvironment(
+            host: ExtensionHostIdentity(bundleIdentifier: hostBundleIdentifier, version: hostVersion),
+            validator: validator, locator: WorkspaceExtensionLocator(), opener: WorkspaceAppOpener(),
+            workspace: WorkspaceWatcher(),
+            socketDirectory: { try ExtensionSocketDirectory.resolve(teamIdentifier: validator.ownTeamIdentifier) },
+            eventTopics: eventTopics)
+    }
+}
+
+/// The real backend: finds approved companions with Launch Services, checks
+/// their signatures, starts them only while they are needed and talks to them
+/// through the kit's `ExtensionHostSession`.
+///
+/// With nothing installed or nothing turned on it starts no timer, opens no
+/// socket and launches nothing. A session (and its event task) exists only
+/// once a companion was needed or asked for.
+@MainActor
+final class RuntimeExtensionBackend: ExtensionHostBackend {
+    var onStatusChange: ((ExtensionBackendReport) -> Void)?
+    var onEvent: ((ExtensionIdentifier, ExtensionEvent) -> Void)?
+    var onDisconnect: ((ExtensionIdentifier) -> Void)?
+    var onResume: ((ExtensionIdentifier) -> Void)?
+
+    /// One approved extension.
+    private final class Entry {
+        let descriptor: ExtensionDescriptor
+        var session: ExtensionHostSession?
+        var events: Task<Void, Never>?
+        /// The connection commands go to, once its `connected` event was handled.
+        var connection: ExtensionHostConnection?
+        /// The session stream showed `connected` and not yet `disconnected`. A
+        /// new connection is only asked for after the old one's end was handled,
+        /// so the stream never mixes two connections.
+        var streamLive = false
+        var attempt: Task<Void, Never>?
+        var closing: Task<Void, Never>?
+        var discovery: Task<Void, Never>?
+        var discoverAgain = false
+        /// Commands for a companion that is still starting, in order.
+        var pending: [(command: ExtensionCommand, replaceable: Bool)] = []
+        /// The user quit it: never start it again until the user acts.
+        var quitByUser = false
+        /// The last start failed: wait for a click, a refresh or a change.
+        var blocked = false
+        var isRunning = false
+        /// What the host was last told, and whether it thinks it is connected.
+        var reported: ExtensionBackendReport?
+        var hostSawConnection = false
+
+        init(descriptor: ExtensionDescriptor) { self.descriptor = descriptor }
+        var id: ExtensionIdentifier { descriptor.id }
+    }
+
+    private let environment: ExtensionBackendEnvironment
+    private var preferences: [ExtensionIdentifier: ExtensionLifecycle.Preference] = [:]
+    private var needs: [ExtensionIdentifier: Bool] = [:]
+    private var entries: [ExtensionIdentifier: Entry] = [:]
+    private var order: [ExtensionIdentifier] = []
+    private var registry: ExtensionRegistry?
+    private var registryChanges: Task<Void, Never>?
+    private var stopping: Task<Void, Never>?
+    private(set) var isStarted = false
+    private(set) var isAsleep = false
+
+    init(environment: ExtensionBackendEnvironment) {
+        self.environment = environment
+    }
+
+    // MARK: ExtensionHostBackend
+
+    func start(descriptors: [ExtensionDescriptor]) {
+        guard !isStarted else { return }
+        isStarted = true
+        isAsleep = false
+        let registry = ExtensionRegistry(descriptors: descriptors)
+        self.registry = registry
+        order = registry.descriptors.map(\.id)
+        entries = Dictionary(uniqueKeysWithValues: registry.descriptors.map { ($0.id, Entry(descriptor: $0)) })
+        for id in order { registry.setPreference(id, preferences[id] ?? .undecided) }
+        registryChanges = Task { [weak self] in
+            for await _ in registry.changes() {
+                guard let self, self.isStarted else { return }
+                for id in self.order { self.report(id) }
+            }
+        }
+        environment.workspace.startWatching { [weak self] event in self?.workspaceChanged(event) }
+        for id in order { discover(id) }
+    }
+
+    func stop() {
+        guard isStarted else { return }
+        isStarted = false
+        environment.workspace.stopWatching()
+        registryChanges?.cancel()
+        registryChanges = nil
+        var sessions: [ExtensionHostSession] = []
+        var tasks: [Task<Void, Never>] = []
+        for entry in entries.values {
+            entry.discovery?.cancel()
+            entry.pending = []
+            entry.connection = nil
+            if let session = entry.session { sessions.append(session) }
+            if let events = entry.events { tasks.append(events) }
+        }
+        entries = [:]
+        order = []
+        registry = nil
+        guard !sessions.isEmpty else { return }
+        // Goodbye to every companion so none is left running. An attempt still
+        // starting one says goodbye itself when it finishes (see `connect`).
+        stopping = Task {
+            await withTaskGroup(of: Void.self) { group in
+                for session in sessions { group.addTask { await session.disconnect(.hostQuit) } }
+            }
+            tasks.forEach { $0.cancel() }
+        }
+    }
+
+    func waitUntilStopped(timeout: TimeInterval) async {
+        guard let stopping else { return }
+        let clock = environment.options.clock
+        // Whichever comes first: every goodbye written, or the time limit.
+        let (done, signal) = AsyncStream<Void>.makeStream()
+        let timer = Task {
+            try? await clock.sleep(for: timeout)
+            signal.yield()
+        }
+        let goodbyes = Task {
+            await stopping.value
+            signal.yield()
+        }
+        for await _ in done { break }
+        timer.cancel()
+        goodbyes.cancel()
+        if self.stopping == stopping { self.stopping = nil }
+    }
+
+    func refresh() {
+        guard isStarted else { return }
+        for id in order {
+            guard let entry = entries[id] else { continue }
+            entry.blocked = false
+            if entry.attempt == nil, entry.connection == nil, registry?.record(for: id)?.lifecycle.hasFailure == true {
+                registry?.clearFailure(id)
+            }
+            discover(id)
+        }
+    }
+
+    func setPreference(_ preference: ExtensionLifecycle.Preference, for id: ExtensionIdentifier) {
+        let old = preferences[id]
+        preferences[id] = preference
+        guard isStarted, let entry = entries[id] else { return }
+        registry?.setPreference(id, preference)
+        if old != preference {
+            // The toggle is the user acting.
+            entry.quitByUser = false
+            entry.blocked = false
+        }
+        if preference != .enabled { entry.pending = [] }
+        evaluate(id)
+        report(id)
+    }
+
+    func setNeeded(_ needed: Bool, for id: ExtensionIdentifier) {
+        guard needs[id, default: false] != needed else { return }
+        needs[id] = needed
+        guard isStarted, let entry = entries[id] else { return }
+        if !needed { entry.pending = [] }
+        evaluate(id)
+    }
+
+    func noteUserAction(for id: ExtensionIdentifier) {
+        guard isStarted, let entry = entries[id] else { return }
+        let changed = entry.quitByUser || entry.blocked
+        entry.quitByUser = false
+        entry.blocked = false
+        if changed {
+            evaluate(id)
+            report(id)
+        }
+    }
+
+    @discardableResult
+    func send(_ command: ExtensionCommand, to id: ExtensionIdentifier, replaceable: Bool) -> Bool {
+        guard isStarted, environment.canVerify, let entry = entries[id], preferences[id] == .enabled else { return false }
+        if let connection = entry.connection, connection.currentEnd == nil {
+            do {
+                try connection.send(command, replaceable: replaceable)
+                return true
+            } catch {
+                return false
+            }
+        }
+        // Starting, or about to start: keep it for the new connection.
+        guard entry.attempt != nil || (wants(id) && !entry.blocked) else { return false }
+        if replaceable, let index = entry.pending.lastIndex(where: { $0.replaceable && $0.command.topic == command.topic }) {
+            entry.pending[index].command = command
+        } else {
+            entry.pending.append((command, replaceable))
+            if entry.pending.count > environment.pendingLimit { entry.pending.removeFirst() }
+        }
+        return true
+    }
+
+    func open(_ id: ExtensionIdentifier, settings: Bool) {
+        guard isStarted, environment.canVerify, let entry = entries[id] else { return }
+        noteUserAction(for: id)
+        if settings, let connection = entry.connection, connection.currentEnd == nil,
+           let command = try? ExtensionCommand(ExtensionLifecycleCommand(action: .openSettings)),
+           (try? connection.send(command)) != nil {
+            return
+        }
+        // Not connected: open the app itself, but only after its signature on disk passed.
+        let descriptor = entry.descriptor
+        let discovery = makeDiscovery()
+        let opener = environment.opener
+        let url = settings ? URL(string: "\(descriptor.urlScheme)://\(NotchakoHost.settingsLaunchHost)") : nil
+        Task { [weak self] in
+            let result = await Self.run(discovery, descriptor)
+            switch result {
+            case .success(let found):
+                try? await opener.open(url, withApplicationAt: found.location, activates: true)
+            case .failure(let error):
+                guard let self, self.isStarted else { return }
+                self.registry?.applyDiscovery(id, .failure(error))
+            }
+        }
+    }
+
+    // MARK: Discovery
+
+    private func makeDiscovery() -> ExtensionDiscovery {
+        ExtensionDiscovery(locator: environment.locator, validator: environment.validator,
+                           hostVersion: environment.host.version)
+    }
+
+    /// The signature check reads the whole bundle, so it runs off the main thread.
+    private nonisolated static func run(_ discovery: ExtensionDiscovery,
+                                        _ descriptor: ExtensionDescriptor) async -> Result<ExtensionDiscoveryRecord, ExtensionError> {
+        await Task.detached {
+            do { return .success(try await discovery.discover(descriptor)) } catch {
+                return .failure((error as? ExtensionError) ?? .unavailable("The extension could not be checked."))
+            }
+        }.value
+    }
+
+    /// Looks for one approved app and records what was found. Runs at start, on
+    /// refresh and when an app with that identifier launches or quits.
+    private func discover(_ id: ExtensionIdentifier) {
+        guard let entry = entries[id], let registry else { return }
+        guard entry.discovery == nil else {
+            entry.discoverAgain = true
+            return
+        }
+        let descriptor = entry.descriptor
+        let locator = environment.locator
+        let canVerify = environment.canVerify
+        let discovery = makeDiscovery()
+        entry.isRunning = environment.workspace.isRunning(bundleIdentifier: descriptor.bundleIdentifier)
+        entry.discovery = Task { [weak self] in
+            if !canVerify {
+                // Nothing can be trusted, so nothing is checked or started.
+                let location = await locator.applicationURL(forBundleIdentifier: descriptor.bundleIdentifier)
+                registry.setUntrusted(id, .hostUnsigned, location: location)
+            } else {
+                let result = await Self.run(discovery, descriptor)
+                if case .failure(.invalidManifest) = result {
+                    // Signed and trusted, but its manifest is broken: show it as installed with an error.
+                    let location = await locator.applicationURL(forBundleIdentifier: descriptor.bundleIdentifier)
+                    registry.update(id) { record in
+                        record.lifecycle.installation = .present
+                        if let location { record.location = location }
+                    }
+                }
+                registry.applyDiscovery(id, result)
+            }
+            guard let self, self.entries[id] === entry else { return }
+            entry.discovery = nil
+            if entry.discoverAgain {
+                entry.discoverAgain = false
+                self.discover(id)
+                return
+            }
+            self.report(id)
+            // Removed or no longer trusted while connected: let it go.
+            if let record = registry.record(for: id), record.lifecycle.installation != .present, entry.connection != nil {
+                self.release(id)
+            }
+            self.evaluate(id)
+        }
+    }
+
+    // MARK: Need
+
+    /// Notchako wants this companion connected now.
+    private func wants(_ id: ExtensionIdentifier) -> Bool {
+        guard let entry = entries[id], let record = registry?.record(for: id) else { return false }
+        return preferences[id] == .enabled && needs[id] == true && !entry.quitByUser
+            && record.lifecycle.installation == .present && record.lifecycle.compatibility.isCompatible
+    }
+
+    /// Asked by the session before each reconnect after a lost connection.
+    private func stillWanted(_ id: ExtensionIdentifier) -> Bool {
+        isStarted && !isAsleep && wants(id)
+    }
+
+    /// Starts or lets go of one companion to match what is wanted.
+    private func evaluate(_ id: ExtensionIdentifier) {
+        guard isStarted, environment.canVerify, !isAsleep, let entry = entries[id] else { return }
+        if wants(id) {
+            if entry.connection == nil, entry.attempt == nil, !entry.streamLive, !entry.blocked { connect(id) }
+        } else if entry.connection != nil {
+            release(id)
+        }
+    }
+
+    private func connect(_ id: ExtensionIdentifier) {
+        guard let entry = entries[id] else { return }
+        let session = entry.session ?? makeSession(for: entry)
+        let closing = entry.closing
+        entry.attempt = Task { [weak self] in
+            await closing?.value
+            let failed: Bool
+            do {
+                try await session.ensureConnected()
+                failed = false
+            } catch {
+                failed = true
+            }
+            guard let self, self.isStarted, self.entries[id] === entry else {
+                // Notchako stopped while this was starting: say goodbye now.
+                if !failed { await session.disconnect(.hostQuit) }
+                return
+            }
+            entry.attempt = nil
+            if failed {
+                entry.blocked = true
+                entry.pending = []
+            }
+            self.report(id)
+        }
+    }
+
+    private func makeSession(for entry: Entry) -> ExtensionHostSession {
+        let id = entry.id
+        let session = ExtensionHostSession(
+            descriptor: entry.descriptor, host: environment.host, registry: registry ?? ExtensionRegistry(descriptors: []),
+            locator: environment.locator, launcher: WorkspaceExtensionLauncher(opener: environment.opener),
+            validator: environment.validator, socketDirectory: environment.socketDirectory,
+            acceptedEventTopics: ExtensionKitTopics.events.union(environment.eventTopics(id)),
+            options: environment.options, connector: environment.connector,
+            isNeeded: { [weak self] in await self?.stillWanted(id) ?? false })
+        entry.session = session
+        entry.events = Task { [weak self] in
+            for await item in session.events {
+                guard let self else { return }
+                await self.handle(item, from: id)
+            }
+        }
+        return session
+    }
+
+    /// Lets go of a connected companion: `shutdown` and goodbye `disabled` when
+    /// the user turned it off, goodbye `idle` when nothing needs it any more.
+    private func release(_ id: ExtensionIdentifier) {
+        guard let entry = entries[id], let session = entry.session, let connection = entry.connection else { return }
+        entry.connection = nil
+        entry.pending = []
+        let reason: ExtensionGoodbye.Reason = preferences[id] == .disabled ? .disabled : .idle
+        if reason == .disabled, let shutdown = try? ExtensionCommand(ExtensionLifecycleCommand(action: .shutdown)) {
+            try? connection.send(shutdown)
+        }
+        let previous = entry.closing
+        entry.closing = Task {
+            await previous?.value
+            await session.disconnect(reason)
+        }
+    }
+
+    // MARK: Session events
+
+    private func handle(_ item: ExtensionSessionEvent, from id: ExtensionIdentifier) async {
+        guard isStarted, let entry = entries[id] else { return }
+        switch item {
+        case .connected:
+            entry.streamLive = true
+            let live = await entry.session?.currentConnection
+            guard isStarted, entries[id] === entry else { return }
+            entry.connection = live
+            report(id)
+            guard wants(id) else {
+                release(id)
+                return
+            }
+            if isAsleep, let suspend = try? ExtensionCommand(ExtensionLifecycleCommand(action: .suspend)) {
+                try? live?.send(suspend)
+            }
+            let queued = entry.pending
+            entry.pending = []
+            for (command, replaceable) in queued { try? live?.send(command, replaceable: replaceable) }
+        case .event(let event):
+            // Status reports already updated the registry; the host never sees them raw.
+            guard event.topic != ExtensionStatusReport.topic else { return }
+            onEvent?(id, event)
+        case .disconnected(let end):
+            entry.streamLive = false
+            if entry.connection?.currentEnd != nil { entry.connection = nil }
+            entry.pending = []
+            if case .goodbye(.shutdown, fromPeer: true) = end { entry.quitByUser = true }
+            if entry.hostSawConnection {
+                entry.hostSawConnection = false
+                entry.reported = nil
+                onDisconnect?(id)
+            }
+            report(id)
+            // A lost connection is retried by the session itself, with backoff.
+            if case .goodbye = end { evaluate(id) }
+        }
+    }
+
+    // MARK: Workspace
+
+    private func workspaceChanged(_ event: ExtensionWorkspaceEvent) {
+        guard isStarted else { return }
+        switch event {
+        case .launched(let bundleIdentifier), .terminated(let bundleIdentifier):
+            guard let entry = entries.values.first(where: { $0.descriptor.bundleIdentifier == bundleIdentifier }) else { return }
+            if case .launched = event {
+                // Started by hand: the user acted.
+                entry.quitByUser = false
+                entry.blocked = false
+            }
+            discover(entry.id)
+        case .willSleep:
+            isAsleep = true
+            send(ExtensionLifecycleCommand(action: .suspend), toConnected: { _ in })
+        case .didWake:
+            isAsleep = false
+            send(ExtensionLifecycleCommand(action: .resume)) { [weak self] id in self?.onResume?(id) }
+            for id in order {
+                entries[id]?.blocked = false
+                evaluate(id)
+            }
+        }
+    }
+
+    private func send(_ command: ExtensionLifecycleCommand, toConnected then: (ExtensionIdentifier) -> Void) {
+        guard let command = try? ExtensionCommand(command) else { return }
+        for id in order {
+            guard let connection = entries[id]?.connection, (try? connection.send(command)) != nil else { continue }
+            then(id)
+        }
+    }
+
+    // MARK: Reports
+
+    /// Tells the host the current facts of one extension, read fresh from the
+    /// registry so a late change notification can never show an older state.
+    private func report(_ id: ExtensionIdentifier) {
+        guard isStarted, let entry = entries[id], let record = registry?.record(for: id) else { return }
+        var report = ExtensionBackendReport(id: id)
+        report.installation = record.lifecycle.installation
+        report.compatibility = record.lifecycle.compatibility
+        report.link = record.lifecycle.link
+        report.reported = record.lifecycle.report
+        report.hasFailure = record.lifecycle.hasFailure
+        report.installedVersion = record.manifest?.version
+        report.location = record.location
+        report.isRunning = entry.isRunning || record.lifecycle.link == .connected
+        report.permissions = record.permissions
+        report.detail = record.status?.message
+        report.statusDetail = record.status?.detail
+        report.lastError = record.lastError
+        report.quitByUser = entry.quitByUser
+        if report.link != .connected, entry.hostSawConnection {
+            // The end is announced before the state that follows it.
+            entry.hostSawConnection = false
+            entry.reported = nil
+            onDisconnect?(id)
+        }
+        if report.link == .connected { entry.hostSawConnection = true }
+        guard report != entry.reported else { return }
+        entry.reported = report
+        onStatusChange?(report)
+    }
+}

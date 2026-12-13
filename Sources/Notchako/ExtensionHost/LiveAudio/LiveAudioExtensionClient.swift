@@ -31,6 +31,8 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
     private(set) var captureWanted = false
     /// The notch wants to know what is playing.
     private(set) var nowPlayingWanted = false
+    /// The app the companion says is playing (for example Safari), while it is connected.
+    private(set) var playingApplication: String?
     /// Called when the companion connects or goes away.
     @ObservationIgnored var onConnectionChange: ((Bool) -> Void)?
 
@@ -85,6 +87,7 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
         update = nil
         info = nil
         artworkID = nil
+        setPlayingApplication(nil)
         guard nowPlayingWanted else { return }
         nowPlayingWanted = false
         channel.send(NowPlayingSubscription(enabled: false))
@@ -119,6 +122,7 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
             guard nowPlayingWanted, let playing = try? event.decode(NowPlayingEvent.self) else { return }
             info = playing.info.map(Self.info(from:))
             artworkID = info == nil ? nil : playing.artworkID
+            setPlayingApplication(info?.appBundleID)
             update?(info, nil)
         } else if event.carries(NowPlayingArtworkEvent.self) {
             // Artwork for an earlier track can arrive late; only the current one counts.
@@ -137,11 +141,19 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
         onConnectionChange?(true)
     }
 
+    /// The Mac woke and the companion resumed: repeat what Notchako wants.
+    func companionResumed() {
+        guard isConnected else { return }
+        sendCapture()
+        channel.send(NowPlayingSubscription(enabled: nowPlayingWanted))
+    }
+
     func companionDisconnected() {
         clearLevels()
         let showed = info != nil
         info = nil
         artworkID = nil
+        setPlayingApplication(nil)
         if showed { update?(nil, nil) }
         guard isConnected else { return }
         isConnected = false
@@ -152,6 +164,10 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
 
     private func sendCapture() {
         channel.send(AudioCaptureCommand(enabled: captureWanted, bandCount: AudioBands.count), replaceable: true)
+    }
+
+    private func setPlayingApplication(_ bundleIdentifier: String?) {
+        if playingApplication != bundleIdentifier { playingApplication = bundleIdentifier }
     }
 
     private func clearLevels() {

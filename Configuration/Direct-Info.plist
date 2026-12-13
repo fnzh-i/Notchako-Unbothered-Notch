@@ -32,14 +32,12 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Notchako shows the song playing in Apple Music or Spotify and lets you play, pause and skip from the notch. Nothing else is read or sent anywhere.</string>
-	<key>NSAudioCaptureUsageDescription</key>
-	<string>Notchako listens to your Mac's sound so the music bars bounce to the beat. Nothing is recorded or saved.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>Notchako shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Notchako shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Notchako uses your camera for the live mirror and, with your consent, experimental on-device NotchWho capture assessment. Camera images are processed locally and are not recorded or uploaded.</string>
+	<string>Notchako uses your camera only to show a live mirror in the notch. Nothing is recorded or saved.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Evert Matthew Matias</string>
 </dict>
