@@ -101,8 +101,8 @@ case "$EDITION" in
     ;;
   appstore-companions)
     entitled com.apple.security.app-sandbox || fail "App Sandbox is off"
-    # The SDK needs more required-reason APIs than the shipped app, so this
-    # variant must carry its own manifest, not the shipped one.
+    # The SDK adds uses of required-reason APIs that the shipped manifest does
+    # not describe, so this variant must carry its own manifest.
     cmp -s "$APP/Contents/Resources/PrivacyInfo.xcprivacy" Support/AppStore-Companions/PrivacyInfo.xcprivacy \
       || fail "Privacy manifest is not Support/AppStore-Companions/PrivacyInfo.xcprivacy"
     no_files "notchwho|$MODELS|mediaremote" "Restricted resource present in App Store bundle"
@@ -111,6 +111,10 @@ case "$EDITION" in
     fi
     no_links Vision CoreML LocalAuthentication "Restricted framework linked in App Store executable"
     no_tap
+    # Now playing from a companion comes from MediaRemote, so only Direct may use it.
+    if grep -E 'CompanionNowPlaying' "$TMP/symbols.txt" "$TMP/strings.txt"; then
+      fail "Now playing from a companion in an App Store executable"
+    fi
     ;;
   direct)
     grep -q 'flags=.*runtime' "$TMP/signature.txt" || fail "Hardened Runtime is missing"
@@ -120,7 +124,8 @@ case "$EDITION" in
       fail "MediaRemote adapter code in Direct executable"
     fi
     no_files "$MODELS" "Model file in Direct bundle"
-    no_links Vision CoreML LocalAuthentication CryptoKit "Restricted framework linked in Direct executable"
+    # CryptoKit is allowed: the SDK hashes companion bundle files with it.
+    no_links Vision CoreML LocalAuthentication "Restricted framework linked in Direct executable"
     no_tap
     ;;
 esac

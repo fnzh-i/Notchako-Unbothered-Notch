@@ -60,8 +60,8 @@ BUILD_ROOT="$(cd "$BUILD_ROOT" && pwd)"
 OUT="$BUILD_ROOT/AppStore-Companions"
 SCRATCH="$OUT/swiftpm"
 INFO=Configuration/AppStore-Companions-Info.plist
-# This variant links the SDK, which needs more required-reason APIs than the
-# shipped app, so it has its own privacy manifest.
+# This variant links the SDK, whose uses of required-reason APIs the shipped
+# manifest does not describe, so it has its own privacy manifest.
 PRIVACY=Support/AppStore-Companions/PrivacyInfo.xcprivacy
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO")
 BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$INFO")

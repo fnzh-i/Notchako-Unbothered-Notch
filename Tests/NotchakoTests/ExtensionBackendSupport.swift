@@ -27,6 +27,8 @@ final class Box<Value>: @unchecked Sendable {
 struct FakeInspector: ExtensionCodeInspecting {
     var ownTeam: String? = testTeam
     var unsigned: Box<Set<URL>> = Box([])
+    /// Whatever answers on a socket is unsigned: another app in the companion's place.
+    var untrustedPeers = Box(false)
 
     static func signed(_ pin: ExtensionCodePin?, userID: uid_t? = geteuid()) -> ExtensionCodeIdentity {
         ExtensionCodeIdentity(bundleIdentifier: pin?.identifiers.sorted().first, teamIdentifier: pin?.team,
@@ -34,7 +36,11 @@ struct FakeInspector: ExtensionCodeInspecting {
     }
 
     func identity(ofPeer peer: ExtensionPeerCredentials, pin: ExtensionCodePin?) throws -> ExtensionCodeIdentity {
-        Self.signed(pin, userID: peer.userID)
+        if untrustedPeers.value {
+            return ExtensionCodeIdentity(bundleIdentifier: nil, teamIdentifier: nil, signature: .unsigned,
+                                         satisfiesPinnedRequirement: false, userID: peer.userID)
+        }
+        return Self.signed(pin, userID: peer.userID)
     }
 
     func identity(ofBundleAt url: URL, pin: ExtensionCodePin?) throws -> ExtensionCodeIdentity {

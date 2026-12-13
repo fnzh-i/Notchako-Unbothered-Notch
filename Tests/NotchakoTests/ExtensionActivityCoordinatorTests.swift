@@ -39,7 +39,8 @@ import Testing
         #expect(c.begin(recognition(), from: audio) == .failure(.kindNotAllowed))
         let loud = try c.begin(bars(priority: .urgent), from: audio).get()
         #expect(loud.priority == .ambient)
-        #expect(loud.expiresAt == nil)
+        // Bars that are never renewed still go away after a minute.
+        #expect(loud.expiresAt == clock.now + 60)
         // NotchWho may only show the mascot, and never longer than 60 s between renewals.
         #expect(c.begin(bars(), from: face) == .failure(.kindNotAllowed))
         let long = try c.begin(recognition(ttl: 120), from: face).get()
@@ -51,6 +52,47 @@ import Testing
         #expect(short.expiresAt == clock.now + 5)
         // A request that fails its own validation never gets in.
         #expect(c.begin(recognition(ttl: 500), from: face) == .failure(.malformed))
+    }
+
+    @Test func barsCannotOutliveTheirRenewals() throws {
+        let clock = TestClock()
+        let c = coordinator(clock)
+        // Browser Live Audio asks for 30 s and renews every 20 s: untouched.
+        let asked = try c.begin(bars(ttl: 30), from: audio).get()
+        #expect(asked.expiresAt == clock.now + 30)
+        // Asking for longer, or for no end at all, is capped at a minute.
+        #expect(try c.begin(bars(ttl: 120), from: audio).get().expiresAt == clock.now + 60)
+        let forever = try c.begin(bars(ttl: nil), from: audio).get()
+        #expect(forever.expiresAt == clock.now + 60)
+        // A companion that stops renewing loses its bars.
+        clock.now += 60
+        c.removeExpired()
+        #expect(!c.holds(forever.id, ownedBy: audio))
+        // Renewed in time, they stay.
+        clock.now += 1
+        let renewed = try c.begin(bars(ttl: 30), from: audio).get()
+        clock.now += 20
+        _ = try c.begin(bars(renewed.id, ttl: 30), from: audio).get()
+        clock.now += 20
+        #expect(c.holds(renewed.id, ownedBy: audio))
+    }
+
+    @Test func oneOwnerHoldsAtMostFourActivities() throws {
+        let c = coordinator(TestClock())
+        let held = try (0..<ExtensionActivityCoordinator.maximumActivitiesPerOwner).map { _ in
+            try c.begin(bars(), from: audio).get()
+        }
+        #expect(held.count == 4)
+        #expect(c.begin(bars(), from: audio) == .failure(.tooMany))
+        #expect(c.activities.count == 4)
+        // Renewing one it already has is still fine.
+        #expect((try? c.begin(bars(held[0].id), from: audio).get()) != nil)
+        // The cap is per owner: another extension is not affected.
+        #expect((try? c.begin(recognition(), from: face).get()) != nil)
+        // Once one ends there is room again.
+        c.end(held[1].id, from: audio)
+        #expect((try? c.begin(bars(), from: audio).get()) != nil)
+        #expect(c.begin(bars(), from: audio) == .failure(.tooMany))
     }
 
     @Test func identifiersAreUniqueAcrossOwners() throws {

@@ -409,14 +409,16 @@ struct ExtensionEndToEndTests {
     private let audio = BrowserLiveAudioExtension.descriptor
     private let audioHarness = E2EHarness.liveAudio
 
-    /// Turns Browser Live Audio on and asks for levels and now playing, then
-    /// waits for the first levels and the visualization activity.
+    /// Turns Browser Live Audio on and asks for levels (and, in Direct, now
+    /// playing), then waits for the first levels and the visualization activity.
     private func connectAudio(_ world: E2EWorld, shown: E2EBox<[NowPlayingInfo?]> = E2EBox([])) async throws {
         let host = world.host
         world.start()
         try #require(await waitUntil { world.status(audio.id)?.lifecycle.installation == .present })
         host.setEnabled(true, for: audio.id)
+        #if DIRECT_DISTRIBUTION
         host.liveAudio.start { info, _ in shown.mutate { $0.append(info) } }
+        #endif
         host.liveAudio.setCaptureWanted(true)
         try #require(await waitUntil { host.liveAudio.isConnected }, "never connected:\n\(world.output(audioHarness))")
         try #require(await waitUntil {
@@ -430,7 +432,9 @@ struct ExtensionEndToEndTests {
             let host = world.host
             world.start()
             for status in host.statuses { host.setEnabled(true, for: status.id) }
+            #if DIRECT_DISTRIBUTION
             host.liveAudio.start { _, _ in }
+            #endif
             host.liveAudio.setCaptureWanted(true)
             #if NOTCHWHO_EXTENSION
             host.startTest()
@@ -464,8 +468,10 @@ struct ExtensionEndToEndTests {
             #expect(launch.url?.absoluteString == "notchako-liveaudio://background")
             #expect(!launch.activates)
 
+            #if DIRECT_DISTRIBUTION
             #expect(await waitUntil { shown.value.last??.title == "Synthetic Song" })
             #expect(await waitUntil { host.liveAudioPlayingApplication == "com.apple.Safari" })
+            #endif
             #expect(await waitUntil { world.status(audio.id)?.state == .active })
             #expect(host.liveAudioIsCapturing)
             let presented = try #require(host.presentedActivity)
@@ -474,8 +480,15 @@ struct ExtensionEndToEndTests {
             #expect(host.liveAudio.snapshot().levels.contains { $0 > 0 })
 
             // Nothing wants it any more: goodbye, and it quits after its idle delay.
+            #if !DIRECT_DISTRIBUTION
+            // The App Store edition keeps its own now playing: nothing the
+            // companion knows about other apps reached the host.
+            #expect(shown.value.isEmpty)
+            #endif
             host.liveAudio.setCaptureWanted(false)
+            #if DIRECT_DISTRIBUTION
             host.liveAudio.stop()
+            #endif
             #expect(await waitUntil { host.presentedActivity == nil })
             #expect(await waitUntil(E2E.exitTimeout) { launch.hasExited })
             #expect(launch.exitStatus == 0)
@@ -750,7 +763,9 @@ struct ExtensionEndToEndTests {
             try #require(await waitUntil { world.status(face.id)?.state == .installed })
             host.setEnabled(true, for: face.id)
             host.setEnabled(true, for: audio.id)
+            #if DIRECT_DISTRIBUTION
             host.liveAudio.start { _, _ in }
+            #endif
             host.liveAudio.setCaptureWanted(true)
             var phases: [NotchWhoPhase] = []
             host.notchWho.onPhaseChange = { phases.append($0) }

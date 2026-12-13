@@ -9,6 +9,7 @@ import Testing
 import NotchWhoContract
 #endif
 
+#if DIRECT_DISTRIBUTION
 /// Stands in for Apple Music and Spotify scripting.
 @MainActor
 private final class ScriptedStandIn: NowPlayingSource {
@@ -32,6 +33,7 @@ private final class ScriptedStandIn: NowPlayingSource {
                                repeatMode: nil, supportedCommands: []), nil)
     }
 }
+#endif
 
 /// The real backend and the kit's companion server, talking over a real Unix
 /// socket in a short temporary folder. The companion runs inside the test
@@ -116,6 +118,7 @@ private final class ScriptedStandIn: NowPlayingSource {
         await harness.tearDown()
     }
 
+    #if DIRECT_DISTRIBUTION
     @Test func nowPlayingSwitchesBetweenCompanionAndScriptedSource() async throws {
         let harness = try BackendHarness(sockets: true, realClock: true)
         let companion = try harness.install(audio, commandTopics: audioCommands)
@@ -142,24 +145,50 @@ private final class ScriptedStandIn: NowPlayingSource {
         source.stop()
         await harness.tearDown()
     }
+    #else
+    /// App Store with companions: the companion's now-playing messages are not
+    /// accepted at all, so nothing it says about other apps reaches the host,
+    /// and nothing counts against it either.
+    @Test func nowPlayingFromTheCompanionIsNeverAccepted() async throws {
+        let (harness, companion) = try await connectedAudio()
+        let host = harness.host
+        #expect(companion.received(NowPlayingSubscription.self).isEmpty)
+        try companion.send(ExtensionActivityRequest(kind: .visualization, priority: .ambient))
+        try companion.send(NowPlayingEvent(info: snapshot("From the browser")))
+        try companion.send(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true))
+        #expect(await eventually { host.liveAudio.snapshot().live })
+        await settle()
+        #expect(harness.state(audio.id) == .ready || harness.state(audio.id) == .active)
+        #expect(companion.received(NowPlayingSubscription.self).isEmpty)
+        await harness.tearDown()
+    }
+    #endif
 
     @Test func companionDyingRemovesEverythingItShowed() async throws {
         let (harness, companion) = try await connectedAudio()
         let host = harness.host
+        #if DIRECT_DISTRIBUTION
         host.liveAudio.start { _, _ in }
+        #endif
         try companion.send(ExtensionActivityRequest(kind: .visualization, priority: .ambient))
         try companion.send(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true))
+        #if DIRECT_DISTRIBUTION
         try companion.send(NowPlayingEvent(info: snapshot("Song")))
         #expect(await eventually {
             host.presentedActivity != nil && host.liveAudio.snapshot().live && host.liveAudioPlayingApplication != nil
         })
+        #else
+        #expect(await eventually { host.presentedActivity != nil && host.liveAudio.snapshot().live })
+        #endif
         companion.crash()
         #expect(await eventually { harness.state(audio.id) == .disconnected })
         #expect(host.presentedActivity == nil)
         #expect(host.coordinator.activities.isEmpty)
         #expect(!host.liveAudio.snapshot().live)
         #expect(host.liveAudio.snapshot().levels.allSatisfy { $0 == 0 })
+        #if DIRECT_DISTRIBUTION
         #expect(host.liveAudioPlayingApplication == nil)
+        #endif
         #expect(!host.liveAudio.isConnected)
         await harness.tearDown()
     }

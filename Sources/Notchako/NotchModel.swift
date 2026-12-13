@@ -28,7 +28,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .music: 272
         case .about: 400
         #if EXTENSION_HOST
-        case .extensions: 272
+        case .extensions: 300
         #endif
         }
     }

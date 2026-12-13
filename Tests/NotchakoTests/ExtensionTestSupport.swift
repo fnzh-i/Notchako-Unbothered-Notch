@@ -21,6 +21,8 @@ final class RecordingBackend: ExtensionHostBackend {
     private(set) var sent: [(id: ExtensionIdentifier, command: ExtensionCommand, replaceable: Bool)] = []
     private(set) var opened: [(ExtensionIdentifier, Bool)] = []
     private(set) var userActions: [ExtensionIdentifier] = []
+    /// Events that failed to decode, per companion, as the host reported them.
+    private(set) var schemaFailures: [ExtensionIdentifier] = []
     /// What `send` answers: true while the pretend companion is connected.
     var delivers = false
 
@@ -41,6 +43,7 @@ final class RecordingBackend: ExtensionHostBackend {
         return delivers
     }
     func open(_ id: ExtensionIdentifier, settings: Bool) { opened.append((id, settings)) }
+    func reportSchemaFailure(for id: ExtensionIdentifier) { schemaFailures.append(id) }
 
     func clearSent() { sent.removeAll() }
 
@@ -72,6 +75,24 @@ final class RecordingBackend: ExtensionHostBackend {
 
     func emit<P: ExtensionPayload>(_ payload: P, from id: ExtensionIdentifier) {
         onEvent?(id, try! ExtensionEvent(payload))
+    }
+
+    /// An event whose body does not fit its topic, as a broken companion sends it.
+    func emitMalformed(topic: String, from id: ExtensionIdentifier, body: String = #"{"nonsense":true}"#) {
+        onEvent?(id, ExtensionEvent(topic: topic, payload: Data(body.utf8)))
+    }
+
+    /// The companion reports new facts while connected (for example a permission answer).
+    func report(_ id: ExtensionIdentifier, connected: Bool = true,
+                permissions: [ExtensionPermission: ExtensionPermissionStatus]) {
+        var report = ExtensionBackendReport(id: id)
+        report.installation = .present
+        report.link = connected ? .connected : .idle
+        report.reported = .ready
+        report.isRunning = connected
+        report.installedVersion = ExtensionVersion(1, 0, 0)
+        report.permissions = permissions
+        onStatusChange?(report)
     }
 }
 

@@ -37,7 +37,9 @@ import NotchWhoContract
                                  clock: harness.hostClock.function, reveal: { _ in })
         host.start()
         host.liveAudio.setCaptureWanted(true)
+        #if DIRECT_DISTRIBUTION
         host.liveAudio.start { _, _ in }
+        #endif
         host.refresh()
         host.requestPermission(.systemAudioCapture, for: audio.id)
         host.openSettings(for: audio.id)
@@ -61,8 +63,10 @@ import NotchWhoContract
         #expect(await eventually { harness.state(audio.id) == .installed })
         // Wanted by the notch, but the user has not turned it on.
         harness.host.liveAudio.setCaptureWanted(true)
+        #if DIRECT_DISTRIBUTION
         harness.host.liveAudio.start { _, _ in }
         harness.host.liveAudio.send(.togglePlayPause, current: nil)
+        #endif
         await settle()
         #expect(harness.troubleshooting(audio.id) == .installed)
         #expect(harness.opener.calls.value.isEmpty)
@@ -235,6 +239,7 @@ import NotchWhoContract
 
     // MARK: Need
 
+    #if DIRECT_DISTRIBUTION
     @Test func liveAudioIsNeededForLevelsOrNowPlaying() async throws {
         let (harness, companion) = try await audioHarness()
         let live = harness.host.liveAudio
@@ -267,6 +272,22 @@ import NotchWhoContract
         #expect(companion.received(PlaybackCommand.self).map(\.action) == [.next, .previous])
         await harness.tearDown()
     }
+    #else
+    /// App Store with companions: only the bars make it wanted.
+    @Test func liveAudioIsNeededOnlyForLevels() async throws {
+        let (harness, companion) = try await audioHarness()
+        let live = harness.host.liveAudio
+        live.setCaptureWanted(true)
+        #expect(await eventually { live.isConnected })
+        #expect(await eventually { companion.received(AudioCaptureCommand.self).last?.enabled == true })
+        live.setCaptureWanted(false)
+        #expect(await eventually { companion.hostGone.value == [.goodbye(.idle, fromPeer: true)] })
+        #expect(await eventually { !live.isConnected && harness.state(audio.id) == .ready })
+        #expect(companion.received(NowPlayingSubscription.self).isEmpty)
+        #expect(companion.received(PlaybackCommand.self).isEmpty)
+        await harness.tearDown()
+    }
+    #endif
 
     @Test func userQuitIsRespectedUntilTheUserActs() async throws {
         let (harness, companion) = try await audioHarness()
@@ -321,9 +342,17 @@ import NotchWhoContract
         #expect(await eventually { companion.lifecycleActions.last == .shutdown })
         #expect(!live.isConnected)
         // Nothing of it runs or is sent afterwards.
+        #if DIRECT_DISTRIBUTION
         live.send(.next, current: nil)
         await settle()
         #expect(companion.received(PlaybackCommand.self).isEmpty)
+        #else
+        let captures = companion.received(AudioCaptureCommand.self).count
+        live.setCaptureWanted(false)
+        live.setCaptureWanted(true)
+        await settle()
+        #expect(companion.received(AudioCaptureCommand.self).count == captures)
+        #endif
         #expect(companion.launches.value == 1)
         await harness.tearDown()
     }
@@ -382,11 +411,14 @@ import NotchWhoContract
         let host = harness.host
         #expect(host.status(of: audio.id)?.isOutsideApplicationsFolder == false)
         #expect(!host.liveAudioIsCapturing)
+        #if DIRECT_DISTRIBUTION
         host.liveAudio.start { _, _ in }
+        #endif
         host.liveAudio.setCaptureWanted(true)
         #expect(await eventually { host.liveAudio.isConnected })
         companion.current?.updateStatus(ExtensionStatusReport(state: .active))
         #expect(await eventually { host.liveAudioIsCapturing })
+        #if DIRECT_DISTRIBUTION
         let snapshot = NowPlayingSnapshot(title: "Song", artist: "A", album: "B", bundleIdentifier: "com.apple.WebKit.GPU",
                                           applicationBundleIdentifier: "com.apple.Safari", playing: true, rate: 1,
                                           duration: 100, elapsed: 1, timestamp: nil, shuffleMode: nil, repeatMode: nil,
@@ -395,6 +427,10 @@ import NotchWhoContract
         #expect(await eventually { host.liveAudioPlayingApplication == "com.apple.Safari" })
         companion.crash()
         #expect(await eventually { host.liveAudioPlayingApplication == nil && !host.liveAudioIsCapturing })
+        #else
+        companion.crash()
+        #expect(await eventually { !host.liveAudioIsCapturing })
+        #endif
         await harness.tearDown()
     }
 

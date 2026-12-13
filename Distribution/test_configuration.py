@@ -83,6 +83,16 @@ class DistributionConfigurationTests(unittest.TestCase):
                     by_name = [d["byName"][0] for d in target["dependencies"] if "byName" in d]
                     self.assertNotIn("NotchWho", by_name)
 
+    def test_retired_in_process_notchwho_files_are_gone(self):
+        # NotchWho is a companion app now; the old in-process sources, tests and
+        # docs live on in the Notchako-Extensions repository.
+        for path in ["Sources/NotchWho", "Tests/NotchWhoTests", "Sources/Notchako/NotchWhoSettings.swift",
+                     "Sources/Notchako/NotchWhoEnrollmentView.swift"]:
+            with self.subTest(path=path):
+                self.assertFalse((ROOT / path).exists())
+        self.assertEqual(sorted((ROOT / "docs").glob("notchwho-*.md")), [])
+        self.assertNotIn("NotchWhoSettings", (ROOT / "Package.swift").read_text())
+
     def test_edition_conditions(self):
         expected = {
             LEGACY: set(),

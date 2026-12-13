@@ -74,6 +74,12 @@ private struct ExtensionRow: View {
                                 .background(Capsule().fill(.white.opacity(0.12)))
                                 .foregroundStyle(.white.opacity(0.6))
                         }
+                        if let version = card.version {
+                            Text(version)
+                                .font(.system(size: 10, weight: .medium, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.4))
+                                .lineLimit(1)
+                        }
                     }
                     Text(card.summary)
                         .font(.system(size: 11, weight: .medium))
@@ -86,13 +92,14 @@ private struct ExtensionRow: View {
                     .dimmed(status.lifecycle.installation != .present)
             }
             HStack(spacing: 6) {
-                Text(stateText)
+                Text(card.stateLine)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(status.permissionHint == nil ? stateColor : .orange)
                     .lineLimit(1)
                 Spacer(minLength: 6)
                 ForEach(Array(card.actions.enumerated()), id: \.offset) { _, action in
                     PillButton(action.title, symbol: action.symbolName) { perform(action) }
+                        .fixedSize()
                 }
             }
             .padding(.leading, 30)
@@ -106,11 +113,6 @@ private struct ExtensionRow: View {
             }
         }
         .padding(.vertical, 8)
-    }
-
-    private var stateText: String {
-        guard let version = card.version else { return card.stateLine }
-        return card.stateLine + " · " + version
     }
 
     private var stateColor: Color {

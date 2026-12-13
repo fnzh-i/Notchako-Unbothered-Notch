@@ -8,11 +8,11 @@ Existing Mac App Store identity, sandbox entitlements and upload workflow remain
 | `NOTCHAKO_EDITION=appstore swift build` | `APPSTORE` + `APP_STORE`; no NotchWho target or dependency, no extension code | SwiftPM executable |
 | `scripts/appstore.sh` | Forces the App Store graph, retaining original signing, sandbox and upload options | Existing `build/AppStore` app/package |
 | `NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1 swift build` | App Store variant that talks to companion apps (`EXTENSION_HOST`); no audio tap of its own | SwiftPM executable |
-| `scripts/appstore-companions.sh` | That variant, sandboxed and ad-hoc signed for local validation; never uploads | `build/AppStore-Companions/Notchako.app` |
+| `scripts/appstore-companions.sh` | That variant, sandboxed, with its own privacy manifest; ad-hoc signed, or team signed with the app group; never uploads | `build/AppStore-Companions/Notchako.app` |
 | `NOTCHAKO_EDITION=direct swift build` | `DIRECT_DISTRIBUTION` + `EXTENSION_HOST` + `NOTCHWHO_EXTENSION`; talks to companion apps | SwiftPM executable |
 | `scripts/direct.sh` | Direct bundle, ad-hoc Hardened Runtime signature by default | Canonical `build/Direct/Notchako-Direct.zip`; convenience `.app` copy |
 
-The two extension hosts (Direct and the App Store variant with companions) compile the shared SDK, NotchakoExtensionKit, from the sibling checkout `../Notchako-Extensions/Packages/NotchakoExtensionKit`, from `NOTCHAKO_EXTENSIONKIT_PATH`, or from one pinned commit given by `NOTCHAKO_EXTENSIONKIT_URL` together with `NOTCHAKO_EXTENSIONKIT_REVISION`. The legacy and App Store graphs never depend on it. Live audio bars, browser now playing and NotchWho come from companion apps that the user installs separately; the extension hosts contain no audio tap, no MediaRemote adapter and no face recognition. `Notchako-Extensions/Documentation/architecture.md` describes how the two sides find and trust each other.
+The two extension hosts (Direct and the App Store variant with companions) compile the shared SDK, NotchakoExtensionKit, from the sibling checkout `../Notchako-Extensions/Packages/NotchakoExtensionKit`, from `NOTCHAKO_EXTENSIONKIT_PATH`, or from one pinned commit given by `NOTCHAKO_EXTENSIONKIT_URL` together with `NOTCHAKO_EXTENSIONKIT_REVISION`. The legacy and App Store graphs never depend on it. Live audio bars come from the Browser Live Audio companion in both extension hosts; now playing from that companion (every app, through MediaRemote) and NotchWho are used by Direct only, and the App Store variant with companions keeps the shipped App Store now playing (Apple Music and Spotify through Apple Events). Companion apps are installed by the user separately; the extension hosts contain no audio tap, no MediaRemote adapter and no face recognition. `Notchako-Extensions/Documentation/architecture.md` describes how the two sides find and trust each other.
 
 Direct identity is `dev.fnsh.notchako.direct`. Its camera purpose message is separate from the App Store message. Both the linked `__info_plist` section and bundle plist use the Direct configuration. Distinct identities separate preferences and login items. Only explicitly exported and validated nonsensitive preferences are candidates for import between editions; security consent, extension on/off choices, login items, and security-scoped file bookmarks must remain excluded. Companion apps keep their own preferences and data, which Notchako never reads.
 
@@ -88,6 +88,10 @@ The Direct plist has independent version/build fields. Update them explicitly wh
 
 In the release configuration `scripts/direct.sh` runs `strip -x` on the executable before signing. This removes local symbols only, and the global symbols stay for crash logs.
 
+The Direct bundle carries the shipped App Store privacy manifest (`Support/AppStore/PrivacyInfo.xcprivacy`). Direct is not distributed through the App Store, so Apple does not review that file for it.
+
+`scripts/direct.sh` and `scripts/appstore-companions.sh` record the real SDK version in the executable; see [SDK version in the executable](#sdk-version-in-the-executable).
+
 ### Debug builds (`--debug`)
 
 ```sh
@@ -110,9 +114,52 @@ scripts/appstore-companions.sh --native
 scripts/verify-distribution.sh appstore-companions build/AppStore-Companions/Notchako.app
 ```
 
-`scripts/appstore-companions.sh [--native]` builds `NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1` in the release configuration (universal unless `--native`), with `Configuration/AppStore-Companions-Info.plist` (bundle identifier `dev.fnsh.notchako`). It assembles the app outside synced folders, signs it ad-hoc with Hardened Runtime and `Configuration/AppStore-Companions.entitlements` (sandbox on, no audio input), runs `verify-distribution.sh appstore-companions`, and copies the app to `build/AppStore-Companions/Notchako.app`. It stops before building when the SDK is missing, like `scripts/direct.sh`.
+`scripts/appstore-companions.sh [--native]` builds `NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1` in the release configuration (universal unless `--native`), with `Configuration/AppStore-Companions-Info.plist` (bundle identifier `dev.fnsh.notchako`). It assembles the app outside synced folders, runs `strip -x` on the executable (local symbols only, as `scripts/direct.sh` does), copies the variant's own privacy manifest, signs the app with Hardened Runtime and `Configuration/AppStore-Companions.entitlements` (sandbox on, no audio input), runs `verify-distribution.sh appstore-companions`, and copies the app to `build/AppStore-Companions/Notchako.app`. It stops before building when the SDK is missing, like `scripts/direct.sh`.
 
-It never uploads anything and has no upload option. The ad-hoc signature carries no app group, so this build cannot reach release companions; it is for local checks only. Submitting this variant needs a Team ID, the app group entitlement and App Review accepting the companion integration first; until then the App Store release path stays `scripts/appstore.sh`, which is unchanged.
+It never uploads anything and has no upload option. It embeds no provisioning profile, makes no installer package and asks for no secure timestamp. Submitting this variant needs App Review to accept the companion integration first; until then the App Store release path stays `scripts/appstore.sh`, which is unchanged.
+
+Options and settings of `scripts/appstore-companions.sh`:
+
+| Setting | Effect |
+| --- | --- |
+| `--native` | Builds for this Mac only instead of `arm64` + `x86_64`. |
+| `APPSTORE_COMPANIONS_SIGN_IDENTITY` | Signs with that certificate instead of ad-hoc. It must start with `Apple Distribution:`, `3rd Party Mac Developer Application:` or `Apple Development:`; anything else exits with status 2. |
+| `TEAM_ID` | The 10-character Team ID (capital letters and digits) for the app group. Only used with `APPSTORE_COMPANIONS_SIGN_IDENTITY`. When unset, it is read from the brackets at the end of an `Apple Distribution:` or `3rd Party Mac Developer Application:` identity. An `Apple Development:` identity has a personal ID in its brackets, so it needs `TEAM_ID`. A value that is not 10 capital letters or digits, or that differs from the brackets of a distribution identity, exits with status 2. |
+| `NOTCHAKO_BUILD_ROOT` | Moves all output, see above. |
+| `NOTCHAKO_EXTENSIONKIT_PATH`, `NOTCHAKO_EXTENSIONKIT_URL`, `NOTCHAKO_EXTENSIONKIT_REVISION` | Where the SDK comes from, as for `scripts/direct.sh`. |
+
+```sh
+# Ad-hoc, no app group: local checks only.
+scripts/appstore-companions.sh --native
+# Team signed with the app group. Needs an installed certificate; signs locally, submits nothing.
+APPSTORE_COMPANIONS_SIGN_IDENTITY='Apple Distribution: Your Name (ABCDE12345)' scripts/appstore-companions.sh
+TEAM_ID=ABCDE12345 APPSTORE_COMPANIONS_SIGN_IDENTITY='Apple Development: Your Name (PERSONALID)' scripts/appstore-companions.sh --native
+```
+
+**App group.** With `APPSTORE_COMPANIONS_SIGN_IDENTITY` the script copies `Configuration/AppStore-Companions.entitlements` into its temporary folder and adds `com.apple.security.application-groups` with exactly `<TEAM_ID>.dev.fnsh.notchako` to the copy; the file in the repository never changes. After signing it reads the Team ID from the signature and stops (status 1) when the certificate belongs to another team, so the group always matches the team that signed. Ad-hoc builds get no app group and the script says so: such a build cannot reach release companions and is for local checks only.
+
+**Privacy manifest.** This variant links the extension SDK, whose uses of Apple's required-reason APIs (the companion socket checks in the app group container) the shipped manifest does not describe, so it carries `Support/AppStore-Companions/PrivacyInfo.xcprivacy` instead of the shipped `Support/AppStore/PrivacyInfo.xcprivacy`. The shipped manifest and everything else in `Support/AppStore/` stay as they are. See [Privacy manifests](#privacy-manifests).
+
+## Privacy manifests
+
+| Edition | Manifest in the bundle | Declares |
+| --- | --- | --- |
+| App Store as shipped (`scripts/appstore.sh`) | `Support/AppStore/PrivacyInfo.xcprivacy` | no tracking, no collected data; UserDefaults `CA92.1`; file timestamps `C617.1` |
+| App Store with companions (`scripts/appstore-companions.sh`) | `Support/AppStore-Companions/PrivacyInfo.xcprivacy` | the same categories and reasons as the shipped manifest; `C617.1` also covers the checks of the companion socket in the app group container. The comment at the top of the file lists each use |
+| Direct (`scripts/direct.sh`) | `Support/AppStore/PrivacyInfo.xcprivacy` | not reviewed by Apple outside the App Store |
+
+`scripts/verify-distribution.sh` checks the App Store manifests against the executable, see below. Which reason fits each use is decided by reading the code, not by the verifier; open questions are listed in `Notchako-Extensions/Documentation/app-store-and-ipc-feasibility.md`.
+
+## SDK version in the executable
+
+Swift Package Manager passes the SDK to the linker as `--sysroot`. With that spelling the linker does not read the SDK's version and writes the deployment target instead, so `vtool -show-build` reported `minos 15.0` and `sdk 15.0` for every edition, including the commit before this work, although the SDK in use was newer. Passing the same SDK once more as `-isysroot` to the link step records the real SDK version and leaves the minimum macOS version at 15.0:
+
+```sh
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+swift build … -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$SDK"
+```
+
+`scripts/direct.sh` and `scripts/appstore-companions.sh` do this. `scripts/appstore.sh` and `scripts/xcode-build.sh` do not, so the shipped App Store build still records `sdk 15.0`. The SDK version an app records decides which newer system behaviours macOS applies to it, so a build that records a newer SDK can look or behave differently from one that records 15.0. Compare the two side by side before relying on it.
 
 ## Verifier: `scripts/verify-distribution.sh`
 
@@ -124,11 +171,12 @@ A read-only inspection of an app that is already built: it never signs, uploads 
 
 - every edition: the bundle identifier (`dev.fnsh.notchako` for both App Store variants, `dev.fnsh.notchako.direct` for Direct), `codesign --verify --deep --strict`, and the embedded `__info_plist` identity in every architecture;
 - `appstore`: sandbox on; no NotchWho, model or MediaRemote files; no NotchWho, model or MediaRemote adapter symbols or strings; no SDK or extension host symbols (`NotchakoExtensionKit`, `NotchakoExtensionRuntime`, `NotchWhoContract`, `BrowserLiveAudioContract`, `ExtensionHost`, `ExtensionActivity`);
-- `appstore-companions`: sandbox on; no audio input entitlement and no `NSAudioCaptureUsageDescription` in the bundle or embedded plists; the same resource, symbol and string checks as `appstore` except the SDK ones; no Vision, Core ML or LocalAuthentication linkage; no system audio tap reference;
-- `direct`: Hardened Runtime; no `get-task-allow`; no audio input entitlement and no `NSAudioCaptureUsageDescription`; no MediaRemote files or adapter symbols; no model files; no Vision, Core ML, LocalAuthentication or CryptoKit linkage; no system audio tap reference;
-- both extension hosts: at most one app group, matching `<10 characters>.dev.fnsh.notchako`; with a team signature it must be that team's group, and a team-signed Direct build must have it.
+- `appstore` and `appstore-companions`: a privacy manifest in `Contents/Resources`, which declares every required-reason category the executables' imported symbols and selector names show: system boot time (`mach_absolute_time`, `systemUptime`), file timestamps (`stat`, `lstat`, `fstat`, `getattrlist` and the Foundation date keys), disk space (`statfs`, `statvfs`, the free-size keys) and UserDefaults. The reasons themselves are reviewed by hand;
+- `appstore-companions`: the privacy manifest is exactly `Support/AppStore-Companions/PrivacyInfo.xcprivacy`; sandbox on; no audio input entitlement and no `NSAudioCaptureUsageDescription` in the bundle or embedded plists; the same resource, symbol and string checks as `appstore` except the SDK ones; no Vision, Core ML or LocalAuthentication linkage; no system audio tap reference; no `CompanionNowPlaying` (now playing from Browser Live Audio comes from MediaRemote, so only Direct uses it);
+- `direct`: Hardened Runtime; no `get-task-allow`; no audio input entitlement and no `NSAudioCaptureUsageDescription`; no MediaRemote files or adapter symbols; no model files; no Vision, Core ML or LocalAuthentication linkage (CryptoKit is allowed: the SDK hashes companion bundle files with SHA-256 to notice when one changes); no system audio tap reference;
+- both extension hosts: at most one app group, matching `<10 characters>.dev.fnsh.notchako`; with a team signature it must be that team's group, and a team-signed build of either host must have it.
 
-`scripts/direct.sh` and `scripts/appstore-companions.sh` run it themselves. `python3 Distribution/test_scripts.py` checks the scripts' options, refusals and invariants without building anything.
+`scripts/direct.sh` and `scripts/appstore-companions.sh` run it themselves. `python3 Distribution/test_scripts.py` checks the scripts' options, refusals and invariants without building Notchako. It also checks that `scripts/appstore.sh`, `scripts/bundle.sh` and every file in `Support/AppStore/` match the last commit, and it runs the verifier on a tiny stand-in app that it compiles and signs ad-hoc in a temporary folder: with the variant's manifest it passes, and it is refused with the shipped manifest, with a wrong app group, and with an undeclared required-reason API.
 
 ## NotchWho
 

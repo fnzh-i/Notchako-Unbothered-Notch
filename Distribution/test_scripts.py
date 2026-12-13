@@ -339,6 +339,13 @@ class VerifierTests(unittest.TestCase):
                 self.assertIn("Wrong application group", result.stderr)
                 shutil.rmtree(app.parent)
 
+    def test_companion_now_playing_is_refused(self):
+        source = 'const char *name = "CompanionNowPlaying";\nint main(void) { return name[0] == 0; }'
+        app = self.make_app("appstore-companions", COMPANIONS_PRIVACY, source=source)
+        result = self.verify("appstore-companions", app)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Now playing from a companion", result.stderr)
+
     def test_undeclared_required_reason_api_is_refused(self):
         uses_disk_space = "#include <sys/mount.h>\nint main(void) { struct statfs s; return statfs(\"/\", &s); }"
         result = self.verify("appstore", self.make_app("appstore", SHIPPED_PRIVACY, source=uses_disk_space))

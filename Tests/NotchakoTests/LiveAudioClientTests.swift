@@ -5,6 +5,7 @@ import NotchakoExtensionKit
 import Testing
 @testable import Notchako
 
+#if DIRECT_DISTRIBUTION
 /// Stands in for Apple Music / Spotify scripting.
 @MainActor
 private final class FakeSource: NowPlayingSource {
@@ -19,6 +20,7 @@ private final class FakeSource: NowPlayingSource {
     func stop() { stops += 1; update = nil }
     func send(_ command: PlayerCommand, current: NowPlayingInfo?) { commands.append(command) }
 }
+#endif
 
 @MainActor
 @Suite struct LiveAudioClientTests {
@@ -101,6 +103,7 @@ private final class FakeSource: NowPlayingSource {
         #expect(backend.needed[audio] == false)
     }
 
+    #if DIRECT_DISTRIBUTION
     @Test func wishesAreRepeatedOnConnect() {
         let (host, backend, _) = makeTestHost()
         host.start()
@@ -134,24 +137,48 @@ private final class FakeSource: NowPlayingSource {
         #expect(updates.last?.0?.supportedCommands == [0, 1, 2])
         #expect(updates.last?.1 == Data([4, 5]))
     }
+    #else
+    /// App Store with companions: only the capture wish is repeated; now
+    /// playing is never asked for.
+    @Test func captureIsRepeatedOnConnect() {
+        let (host, backend, _) = makeTestHost()
+        host.start()
+        host.setEnabled(true, for: audio)
+        host.liveAudio.setActive(true)
+        backend.clearSent()
+        backend.connect(audio)
+        #expect(backend.sent(AudioCaptureCommand.self, to: audio).map(\.enabled) == [true])
+        backend.disconnect(audio)
+        backend.connect(audio)
+        #expect(backend.sent(AudioCaptureCommand.self, to: audio).count == 2)
+        #expect(backend.sent(NowPlayingSubscription.self, to: audio).isEmpty)
+    }
+    #endif
 
     @Test func disconnectClearsEverything() {
         let (host, backend, _) = connected()
+        #if DIRECT_DISTRIBUTION
         var latest: NowPlayingInfo? = nil
         host.liveAudio.start { info, _ in latest = info }
+        #endif
         host.liveAudio.setActive(true)
         beginBars(backend)
         backend.emit(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true), from: audio)
         #expect(host.liveAudio.snapshot().live)
+        #if DIRECT_DISTRIBUTION
         backend.emit(NowPlayingEvent(info: snapshot()), from: audio)
         #expect(latest != nil)
+        #endif
         backend.disconnect(audio)
+        #if DIRECT_DISTRIBUTION
         #expect(latest == nil)
+        #endif
         #expect(!host.liveAudio.isConnected)
         #expect(!host.liveAudio.snapshot().live)
         #expect(host.liveAudio.snapshot().levels == [0, 0, 0, 0])
     }
 
+    #if DIRECT_DISTRIBUTION
     @Test func playbackCommandsEncodeCorrectly() {
         let (host, backend, _) = connected()
         backend.clearSent()
@@ -211,6 +238,7 @@ private final class FakeSource: NowPlayingSource {
         #expect(fallback.starts == 0)
         #expect(source.isAvailable)
     }
+    #endif
 
     @Test func levelsAreOnlyLiveWhileTheVisualizationRuns() {
         let (host, backend, _) = connected()
