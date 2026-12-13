@@ -17,7 +17,14 @@ struct ExtensionsPane: View {
             }
             Card {
                 ForEach(host.statuses) { status in
-                    ExtensionRow(status: status) { host.setEnabled($0, for: status.id) }
+                    ExtensionRow(status: status,
+                                 setEnabled: { host.setEnabled($0, for: status.id) },
+                                 resolve: { hint in
+                                     switch hint.need {
+                                     case .ask: host.requestPermission(hint.permission, for: status.id)
+                                     case .openPrivacySettings: host.openPrivacySettings(for: hint.permission)
+                                     }
+                                 })
                 }
             }
             Text(footnote)
@@ -40,6 +47,8 @@ struct ExtensionsPane: View {
 private struct ExtensionRow: View {
     let status: ExtensionStatus
     let setEnabled: (Bool) -> Void
+    /// The permission button was clicked. Nothing asks for a permission otherwise.
+    let resolve: (ExtensionPermissionHint) -> Void
 
     var body: some View {
         HStack(spacing: 10) {
@@ -60,11 +69,15 @@ private struct ExtensionRow: View {
                             .foregroundStyle(.white.opacity(0.6))
                     }
                 }
-                Text(status.state.title)
+                Text(status.permissionHint.map(\.line) ?? status.state.title)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(stateColor)
+                    .foregroundStyle(status.permissionHint == nil ? stateColor : .orange)
+                    .lineLimit(1)
             }
             Spacer(minLength: 8)
+            if let hint = status.permissionHint {
+                PillButton(hint.buttonTitle, symbol: hint.symbolName) { resolve(hint) }
+            }
             LiquidToggle(isOn: Binding(get: { status.isEnabled }, set: setEnabled))
                 // Nothing to turn on until the app is installed and trusted.
                 .dimmed(!canToggle)
@@ -81,6 +94,35 @@ private struct ExtensionRow: View {
         case .ready, .active: .green
         case .error, .incompatible, .updateRequired, .permissionRequired, .disconnected: .orange
         default: .white.opacity(0.45)
+        }
+    }
+}
+
+extension ExtensionPermissionHint {
+    /// The short line that replaces the state while the permission is missing.
+    var line: String {
+        switch (permission, need) {
+        case (.camera, .ask): "Needs camera access"
+        case (.camera, .openPrivacySettings): "Camera access is off"
+        case (.systemAudioCapture, .ask): "Needs audio access"
+        case (.systemAudioCapture, .openPrivacySettings): "System audio access is off"
+        default: "Needs a permission"
+        }
+    }
+
+    var buttonTitle: String {
+        switch (permission, need) {
+        case (.camera, .ask): "Allow Camera…"
+        case (.systemAudioCapture, .ask): "Allow Audio…"
+        case (_, .ask): "Allow…"
+        case (_, .openPrivacySettings): "Privacy Settings…"
+        }
+    }
+
+    var symbolName: String {
+        switch need {
+        case .ask: permission == .camera ? "camera" : "waveform"
+        case .openPrivacySettings: "hand.raised"
         }
     }
 }

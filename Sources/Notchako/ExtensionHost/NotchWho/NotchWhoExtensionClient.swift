@@ -116,6 +116,17 @@ final class NotchWhoExtensionClient {
         releaseAfterGrace()
     }
 
+    /// Lets NotchWho ask macOS for a permission in its own name. Only ever
+    /// called after a click. Until it has asked once, it ignores tests.
+    func requestPermission(_ permission: ExtensionPermission) {
+        channel.userActed()
+        want()
+        let command = ExtensionLifecycleCommand(action: .requestPermission, permission: permission)
+        // Cannot be started: its window explains the permission instead.
+        if !channel.send(command) { channel.open(settings: true) }
+        releaseAfterGrace()
+    }
+
     /// The mirror started or stopped using the camera.
     func hostCameraChanged(inUse: Bool) {
         guard inUse != hostCameraInUse else { return }

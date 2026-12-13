@@ -86,17 +86,20 @@ final class ExtensionHost {
     @ObservationIgnored private let store: ExtensionPreferenceStore
     @ObservationIgnored private let clock: @Sendable () -> TimeInterval
     @ObservationIgnored private let reveal: (URL) -> Void
+    @ObservationIgnored private let openURL: (URL) -> Void
     @ObservationIgnored private var reports: [ExtensionIdentifier: ExtensionBackendReport] = [:]
     @ObservationIgnored private var expiryWork: DispatchWorkItem?
 
     /// `nil` arguments mean the app's real backend, this edition's preferences and its allow-list.
     /// `sessionGrace` is how long NotchWho stays wanted after its activity ends.
+    /// `openURL` opens System Settings panes.
     init(backend: (any ExtensionHostBackend)? = nil,
          preferences: ExtensionPreferenceStore? = nil,
          descriptors: [ExtensionDescriptor]? = nil,
          clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          sessionGrace: TimeInterval = 10,
-         reveal: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }) {
+         reveal: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
+         openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }) {
         let backend = backend ?? Self.makeBackend()
         let preferences = preferences ?? ExtensionPreferenceStore()
         let descriptors = descriptors ?? Self.approvedDescriptors
@@ -104,6 +107,7 @@ final class ExtensionHost {
         store = preferences
         self.clock = clock
         self.reveal = reveal
+        self.openURL = openURL
         statuses = descriptors.map {
             ExtensionStatus(descriptor: $0, report: .notInstalled($0.id), preference: preferences.preference(for: $0.id))
         }
@@ -197,11 +201,26 @@ final class ExtensionHost {
     /// The companion asks for the permission itself, in its own name, after this click.
     func requestPermission(_ permission: ExtensionPermission, for id: ExtensionIdentifier) {
         guard let status = status(of: id), status.descriptor.permissions.contains(permission) else { return }
+        #if NOTCHWHO_EXTENSION
+        // NotchWho runs only on demand: the click makes it wanted for a moment,
+        // so the request reaches it instead of opening its window.
+        if id == NotchWhoExtension.identifier {
+            notchWho.requestPermission(permission)
+            return
+        }
+        #endif
         backend.noteUserAction(for: id)
         let sent = (try? ExtensionCommand(ExtensionLifecycleCommand(action: .requestPermission, permission: permission)))
             .map { backend.send($0, to: id, replaceable: false) } ?? false
         // Not connected: its window explains the permission and asks for it.
         if !sent { backend.open(id, settings: true) }
+    }
+
+    /// Opens the System Settings pane for a permission the user turned down
+    /// before. Only ever called after a click.
+    func openPrivacySettings(for permission: ExtensionPermission) {
+        guard let url = ExtensionPermissionHint.privacySettingsURL(for: permission) else { return }
+        openURL(url)
     }
 
     func revealInFinder(_ id: ExtensionIdentifier) {
@@ -280,6 +299,11 @@ final class ExtensionHost {
     private func activitiesChanged() {
         let presented = coordinator.presented
         if presented != presentedActivity { presentedActivity = presented }
+        // Live levels count only while Browser Live Audio holds its
+        // visualization; when it ends, the bars go back to their idle motion.
+        liveAudio.visualizationChanged(coordinator.activities.contains {
+            $0.owner == BrowserLiveAudioExtension.identifier && $0.kind == .visualization
+        })
         #if NOTCHWHO_EXTENSION
         notchWho.activitiesChanged()
         #endif

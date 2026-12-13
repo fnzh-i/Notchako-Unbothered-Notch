@@ -104,6 +104,8 @@ private final class ScriptedStandIn: NowPlayingSource {
         let (harness, companion) = try await connectedAudio()
         let live = harness.host.liveAudio
         #expect(!live.snapshot().live)
+        // Like the real companion: the visualization starts before the first levels.
+        try companion.send(ExtensionActivityRequest(kind: .visualization, priority: .ambient, timeToLive: 30))
         try companion.send(AudioLevelsEvent(levels: [0.2, 0.4, 0.6, 0.8], signal: true), replaceable: true)
         #expect(await eventually { live.snapshot().live })
         let levels = live.snapshot().levels

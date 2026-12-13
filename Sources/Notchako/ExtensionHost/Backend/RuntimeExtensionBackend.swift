@@ -80,6 +80,9 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         var quitByUser = false
         /// The last start failed: wait for a click, a refresh or a change.
         var blocked = false
+        /// The user opened it by hand while it is turned on but not needed:
+        /// connect once to read its status, then say goodbye.
+        var peek = false
         var isRunning = false
         /// What the host was last told, and whether it thinks it is connected.
         var reported: ExtensionBackendReport?
@@ -338,6 +341,14 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
             && record.lifecycle.installation == .present && record.lifecycle.compatibility.isCompatible
     }
 
+    /// Opened by hand and not needed: worth one connection to read its status.
+    /// Never a reason to launch it or to stay connected.
+    private func wantsPeek(_ id: ExtensionIdentifier) -> Bool {
+        guard let entry = entries[id], entry.peek, let record = registry?.record(for: id) else { return false }
+        return preferences[id] == .enabled && !entry.quitByUser
+            && record.lifecycle.installation == .present && record.lifecycle.compatibility.isCompatible
+    }
+
     /// Asked by the session before each reconnect after a lost connection.
     private func stillWanted(_ id: ExtensionIdentifier) -> Bool {
         isStarted && !isAsleep && wants(id)
@@ -346,7 +357,7 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
     /// Starts or lets go of one companion to match what is wanted.
     private func evaluate(_ id: ExtensionIdentifier) {
         guard isStarted, environment.canVerify, !isAsleep, let entry = entries[id] else { return }
-        if wants(id) {
+        if wants(id) || wantsPeek(id) {
             if entry.connection == nil, entry.attempt == nil, !entry.streamLive, !entry.blocked { connect(id) }
         } else if entry.connection != nil {
             release(id)
@@ -372,7 +383,12 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
                 return
             }
             entry.attempt = nil
-            if failed {
+            let onlyPeek = entry.peek && !self.wants(id)
+            entry.peek = false
+            if failed && onlyPeek {
+                // A look the user did not ask for: no error on the page and no hold.
+                self.registry?.clearFailure(id)
+            } else if failed {
                 entry.blocked = true
                 entry.pending = []
             }
@@ -384,7 +400,9 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         let id = entry.id
         let session = ExtensionHostSession(
             descriptor: entry.descriptor, host: environment.host, registry: registry ?? ExtensionRegistry(descriptors: []),
-            locator: environment.locator, launcher: WorkspaceExtensionLauncher(opener: environment.opener),
+            locator: environment.locator,
+            launcher: PeekAwareLauncher(base: WorkspaceExtensionLauncher(opener: environment.opener),
+                                        mayLaunch: { [weak self] in await self?.wants(id) ?? false }),
             validator: environment.validator, socketDirectory: environment.socketDirectory,
             acceptedEventTopics: ExtensionKitTopics.events.union(environment.eventTopics(id)),
             options: environment.options, connector: environment.connector,
@@ -423,6 +441,8 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         switch item {
         case .connected:
             entry.streamLive = true
+            // The welcome carried the status; a look ends here.
+            entry.peek = false
             let live = await entry.session?.currentConnection
             guard isStarted, entries[id] === entry else { return }
             entry.connection = live
@@ -465,9 +485,13 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         case .launched(let bundleIdentifier), .terminated(let bundleIdentifier):
             guard let entry = entries.values.first(where: { $0.descriptor.bundleIdentifier == bundleIdentifier }) else { return }
             if case .launched = event {
-                // Started by hand: the user acted.
+                // Started by hand: the user acted. When Notchako does not need
+                // it, one short look keeps the Extensions page current.
                 entry.quitByUser = false
                 entry.blocked = false
+                entry.peek = preferences[entry.id] == .enabled && !wants(entry.id)
+            } else {
+                entry.peek = false
             }
             discover(entry.id)
         case .willSleep:
@@ -521,5 +545,19 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         guard report != entry.reported else { return }
         entry.reported = report
         onStatusChange?(report)
+    }
+}
+
+/// Starts a companion for its session, except when Notchako only wants a look
+/// at an app the user opened by hand. That app is already running, so the
+/// session just waits for it to listen; a background start would reach the
+/// user's own copy as a second request.
+private struct PeekAwareLauncher: ExtensionLaunching {
+    let base: WorkspaceExtensionLauncher
+    let mayLaunch: @Sendable () async -> Bool
+
+    func launchApplication(at url: URL, backgroundURL: URL) async throws {
+        guard await mayLaunch() else { return }
+        try await base.launchApplication(at: url, backgroundURL: backgroundURL)
     }
 }

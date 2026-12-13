@@ -40,10 +40,19 @@ private final class FakeSource: NowPlayingSource {
         return (host, backend, clock)
     }
 
+    /// The companion starts its visualization, as it does once capture runs.
+    @discardableResult
+    private func beginBars(_ backend: RecordingBackend) -> ExtensionActivityRequest {
+        let bars = ExtensionActivityRequest(kind: .visualization, priority: .ambient, timeToLive: 30)
+        backend.emit(bars, from: audio)
+        return bars
+    }
+
     @Test func staleLevelsAreNotLive() {
         let (host, backend, clock) = connected()
         let client = host.liveAudio
         client.setActive(true)
+        beginBars(backend)
         #expect(!client.snapshot().live)
         backend.emit(AudioLevelsEvent(levels: [1, 0.5, 0.25, 0], signal: true), from: audio)
         let live = client.snapshot()
@@ -72,6 +81,7 @@ private final class FakeSource: NowPlayingSource {
         let (host, backend, _) = connected()
         let client = host.liveAudio
         client.setActive(true)
+        beginBars(backend)
         backend.emit(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true), from: audio)
         let live = await Task.detached { client.snapshot().live }.value
         #expect(live)
@@ -130,7 +140,9 @@ private final class FakeSource: NowPlayingSource {
         var latest: NowPlayingInfo? = nil
         host.liveAudio.start { info, _ in latest = info }
         host.liveAudio.setActive(true)
+        beginBars(backend)
         backend.emit(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true), from: audio)
+        #expect(host.liveAudio.snapshot().live)
         backend.emit(NowPlayingEvent(info: snapshot()), from: audio)
         #expect(latest != nil)
         backend.disconnect(audio)
@@ -198,6 +210,60 @@ private final class FakeSource: NowPlayingSource {
         source.start { _, _ in }
         #expect(fallback.starts == 0)
         #expect(source.isAvailable)
+    }
+
+    @Test func levelsAreOnlyLiveWhileTheVisualizationRuns() {
+        let (host, backend, _) = connected()
+        let client = host.liveAudio
+        client.setActive(true)
+        backend.emit(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true), from: audio)
+        #expect(!client.snapshot().live)
+        let bars = beginBars(backend)
+        // Levels that came just before the activity count once it starts.
+        #expect(client.snapshot().live)
+        backend.emit(ExtensionActivityEnd(id: bars.id), from: audio)
+        #expect(!client.snapshot().live)
+        #expect(client.snapshot().levels == [0, 0, 0, 0])
+        // Levels after the end stay off until a new visualization starts.
+        backend.emit(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true), from: audio)
+        #expect(!client.snapshot().live)
+    }
+
+    @Test func levelFramesDriveTheBarsAndEndingTheActivityIdlesThem() {
+        let (host, backend, _) = connected()
+        let model = makeTestModel(extensions: host)
+        model.prefs.visualizerMode = .live
+        let now = Date(timeIntervalSinceReferenceDate: 7)
+        let idle = SyntheticLevels.levels(at: now)
+        host.liveAudio.setActive(true)
+        #expect(model.visualizerLevels(at: now) == idle)
+
+        let bars = beginBars(backend)
+        #expect(host.presentedActivity?.id == bars.id)
+        let frame: [Float] = [0.2, 0.4, 0.6, 0.8]
+        backend.emit(AudioLevelsEvent(levels: frame, signal: true), from: audio)
+        let read = model.visualizerLevels(at: now)
+        #expect(read != idle)
+        #expect(zip(read, frame).allSatisfy { abs($0 - $1) < 0.01 })
+        backend.emit(AudioLevelsEvent(levels: [0.9, 0.1, 0.9, 0.1], signal: true), from: audio)
+        #expect(abs(model.visualizerLevels(at: now)[0] - 0.9) < 0.01)
+
+        backend.emit(ExtensionActivityEnd(id: bars.id), from: audio)
+        #expect(host.presentedActivity == nil)
+        #expect(model.visualizerLevels(at: now) == idle)
+    }
+
+    @Test func expiredVisualizationIdlesTheBars() async throws {
+        let (host, backend, clock) = connected()
+        host.liveAudio.setActive(true)
+        backend.emit(ExtensionActivityRequest(kind: .visualization, priority: .ambient, timeToLive: 0.5), from: audio)
+        backend.emit(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true), from: audio)
+        #expect(host.liveAudio.snapshot().live)
+        // Not renewed: the activity runs out and the bars stop following it.
+        clock.now += 0.6
+        host.coordinator.removeExpired()
+        #expect(!host.liveAudio.snapshot().live)
+        #expect(host.liveAudio.snapshot().levels == [0, 0, 0, 0])
     }
 
     @Test func noCompanionMeansTodaysFallbackBars() {

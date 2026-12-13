@@ -21,6 +21,9 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
     private struct Levels {
         var levels = [Float](repeating: 0, count: AudioBands.count)
         var lastSignal = -TimeInterval.infinity
+        /// The companion holds its visualization activity. Levels are only
+        /// live while it does, so ending the activity stops the live bars.
+        var visualizing = false
     }
     nonisolated private let shared = OSAllocatedUnfairLock(initialState: Levels())
     nonisolated private let clock: @Sendable () -> TimeInterval
@@ -51,7 +54,7 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
 
     nonisolated func snapshot() -> (levels: [Float], live: Bool) {
         let now = clock()
-        return shared.withLock { ($0.levels, now - $0.lastSignal < Self.staleAfter) }
+        return shared.withLock { ($0.levels, $0.visualizing && now - $0.lastSignal < Self.staleAfter) }
     }
 
     nonisolated func setActive(_ active: Bool) {
@@ -160,6 +163,17 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
         onConnectionChange?(false)
     }
 
+    /// The host's activity coordinator gained or lost this companion's
+    /// visualization activity (begun, ended, expired or dropped on disconnect).
+    func visualizationChanged(_ active: Bool) {
+        let ended = shared.withLock { state -> Bool in
+            let was = state.visualizing
+            state.visualizing = active
+            return was && !active
+        }
+        if ended { clearLevels() }
+    }
+
     // MARK: Helpers
 
     private func sendCapture() {
@@ -170,8 +184,9 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
         if playingApplication != bundleIdentifier { playingApplication = bundleIdentifier }
     }
 
+    /// Forgets the levels; whether the companion visualizes is the coordinator's to say.
     private func clearLevels() {
-        shared.withLock { $0 = Levels() }
+        shared.withLock { $0 = Levels(visualizing: $0.visualizing) }
     }
 
     /// Wanted while it is on and Notchako wants now-playing data or live levels.
