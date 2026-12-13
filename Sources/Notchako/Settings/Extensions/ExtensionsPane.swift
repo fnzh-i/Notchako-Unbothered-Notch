@@ -1,11 +1,19 @@
 import NotchakoExtensionKit
 import SwiftUI
 
-/// Settings → Extensions: one row per approved extension with its state and
-/// an on/off switch. Turning one on never opens a permission prompt, the
-/// camera or audio capture; it only lets Notchako talk to that app.
+/// Settings → Extensions: one card per approved extension with what it does,
+/// its version and state, an on/off switch, its own window and, when something
+/// is wrong, what to do about it. Turning one on never opens a permission
+/// prompt, the camera or audio capture; it only lets Notchako talk to that app.
 struct ExtensionsPane: View {
     let host: ExtensionHost
+
+    /// The line under the Music settings that points here.
+    #if DIRECT_DISTRIBUTION
+    static let musicNote = "Live audio bars and browser music come from the Browser Live Audio extension."
+    #else
+    static let musicNote = "Live audio bars come from the Browser Live Audio extension."
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -17,14 +25,9 @@ struct ExtensionsPane: View {
             }
             Card {
                 ForEach(host.statuses) { status in
-                    ExtensionRow(status: status,
+                    ExtensionRow(card: host.card(for: status),
                                  setEnabled: { host.setEnabled($0, for: status.id) },
-                                 resolve: { hint in
-                                     switch hint.need {
-                                     case .ask: host.requestPermission(hint.permission, for: status.id)
-                                     case .openPrivacySettings: host.openPrivacySettings(for: hint.permission)
-                                     }
-                                 })
+                                 perform: { host.perform($0, for: status.id) })
                 }
             }
             Text(footnote)
@@ -45,48 +48,69 @@ struct ExtensionsPane: View {
 }
 
 private struct ExtensionRow: View {
-    let status: ExtensionStatus
+    let card: ExtensionCard
     let setEnabled: (Bool) -> Void
-    /// The permission button was clicked. Nothing asks for a permission otherwise.
-    let resolve: (ExtensionPermissionHint) -> Void
+    /// A card button was clicked. Nothing runs or asks for a permission otherwise.
+    let perform: (ExtensionCardAction) -> Void
+
+    private var status: ExtensionStatus { card.status }
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: status.descriptor.symbolName)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: 20)
-                .foregroundStyle(.white.opacity(0.8))
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(status.descriptor.displayName)
-                        .font(.system(size: 13, weight: .medium, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.88))
-                    if status.descriptor.isExperimental {
-                        Text("Experimental")
-                            .font(.system(size: 9, weight: .semibold, design: .rounded))
-                            .padding(.horizontal, 5).padding(.vertical, 1)
-                            .background(Capsule().fill(.white.opacity(0.12)))
-                            .foregroundStyle(.white.opacity(0.6))
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Image(systemName: status.descriptor.symbolName)
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 20)
+                    .foregroundStyle(.white.opacity(0.8))
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 6) {
+                        Text(status.descriptor.displayName)
+                            .font(.system(size: 13, weight: .medium, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.88))
+                        if status.descriptor.isExperimental {
+                            Text("Experimental")
+                                .font(.system(size: 9, weight: .semibold, design: .rounded))
+                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                .background(Capsule().fill(.white.opacity(0.12)))
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
                     }
+                    Text(card.summary)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
                 }
-                Text(status.permissionHint.map(\.line) ?? status.state.title)
+                Spacer(minLength: 8)
+                LiquidToggle(isOn: Binding(get: { status.isEnabled }, set: setEnabled))
+                    // Nothing to turn on until the app is installed and trusted.
+                    .dimmed(status.lifecycle.installation != .present)
+            }
+            HStack(spacing: 6) {
+                Text(stateText)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(status.permissionHint == nil ? stateColor : .orange)
                     .lineLimit(1)
+                Spacer(minLength: 6)
+                ForEach(Array(card.actions.enumerated()), id: \.offset) { _, action in
+                    PillButton(action.title, symbol: action.symbolName) { perform(action) }
+                }
             }
-            Spacer(minLength: 8)
-            if let hint = status.permissionHint {
-                PillButton(hint.buttonTitle, symbol: hint.symbolName) { resolve(hint) }
+            .padding(.leading, 30)
+            if let help = card.troubleshooting {
+                Text(help)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 30)
             }
-            LiquidToggle(isOn: Binding(get: { status.isEnabled }, set: setEnabled))
-                // Nothing to turn on until the app is installed and trusted.
-                .dimmed(!canToggle)
         }
-        .frame(height: 44)
+        .padding(.vertical, 8)
     }
 
-    private var canToggle: Bool {
-        status.lifecycle.installation == .present
+    private var stateText: String {
+        guard let version = card.version else { return card.stateLine }
+        return card.stateLine + " · " + version
     }
 
     private var stateColor: Color {
@@ -94,6 +118,26 @@ private struct ExtensionRow: View {
         case .ready, .active: .green
         case .error, .incompatible, .updateRequired, .permissionRequired, .disconnected: .orange
         default: .white.opacity(0.45)
+        }
+    }
+}
+
+extension ExtensionCardAction {
+    var title: String {
+        switch self {
+        case .permission(let hint): hint.buttonTitle
+        case .test: "Test"
+        case .stopTest: "Stop"
+        case .openSettings(let title): title
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .permission(let hint): hint.symbolName
+        case .test: "play.fill"
+        case .stopTest: "stop.fill"
+        case .openSettings: "macwindow"
         }
     }
 }

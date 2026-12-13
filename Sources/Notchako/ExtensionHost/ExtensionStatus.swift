@@ -7,6 +7,8 @@ struct ExtensionStatus: Identifiable, Equatable {
     /// The facts; `state` is always derived from them.
     var lifecycle: ExtensionLifecycle
     var installedVersion: ExtensionVersion?
+    /// The installed app's own one-line description (its manifest), if it has one.
+    var installedSummary: String?
     var location: URL?
     var isRunning: Bool
     var permissions: [ExtensionPermission: ExtensionPermissionStatus]
@@ -22,6 +24,14 @@ struct ExtensionStatus: Identifiable, Equatable {
     var state: ExtensionLifecycleState { lifecycle.state }
     var isEnabled: Bool { lifecycle.preference == .enabled }
     var compatibility: ExtensionCompatibility { lifecycle.compatibility }
+    /// What the card says the extension does: the installed app's manifest
+    /// once it was read, otherwise the host's own allow-list entry.
+    var summary: String {
+        guard lifecycle.installation == .present, let installedSummary, !installedSummary.isEmpty else {
+            return descriptor.summary
+        }
+        return installedSummary
+    }
 
     init(descriptor: ExtensionDescriptor, report: ExtensionBackendReport, preference: ExtensionLifecycle.Preference) {
         self.descriptor = descriptor
@@ -29,6 +39,7 @@ struct ExtensionStatus: Identifiable, Equatable {
                                        preference: preference, link: report.link, report: report.reported,
                                        hasFailure: report.hasFailure)
         installedVersion = report.installedVersion
+        installedSummary = report.summary
         location = report.location
         isRunning = report.isRunning
         permissions = report.permissions

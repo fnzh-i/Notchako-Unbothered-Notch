@@ -13,9 +13,11 @@ struct ExtensionActivityPolicy: Equatable, Sendable {
     /// The mascot: short, user-started sessions that cover anything ambient.
     static let notchWho = ExtensionActivityPolicy(allowedKinds: [.recognition], maximumPriority: .urgent,
                                                   maximumTimeToLive: 60)
-    /// The music bars: background decoration only.
+    /// The music bars: background decoration only. Browser Live Audio asks for
+    /// 30 seconds and renews every 20, so a minute leaves room for a late
+    /// renewal while a companion that stops renewing still goes away.
     static let browserLiveAudio = ExtensionActivityPolicy(allowedKinds: [.visualization], maximumPriority: .ambient,
-                                                          maximumTimeToLive: nil)
+                                                          maximumTimeToLive: 60)
 }
 
 /// Why an activity request was turned down.
@@ -30,6 +32,8 @@ enum ExtensionActivityRefusal: Error, Equatable, Sendable {
     case identifierTaken
     /// A renewal tried to turn the activity into another kind.
     case kindChanged
+    /// The owner already holds as many activities as one extension may.
+    case tooMany
 }
 
 /// Decides which extension activity the notch presents. Pure logic: no UI, no
@@ -43,9 +47,14 @@ enum ExtensionActivityRefusal: Error, Equatable, Sendable {
 /// - the highest priority is presented, the most recent first among equals;
 ///   lower ones wait and come back when it ends;
 /// - activities expire unless renewed, only their owner can end them, and all of
-///   an owner's activities go when it disconnects.
+///   an owner's activities go when it disconnects;
+/// - one owner holds at most `maximumActivitiesPerOwner` at a time.
 @MainActor
 final class ExtensionActivityCoordinator {
+    /// Each companion needs one or two at most; the cap keeps a misbehaving
+    /// one from filling the host with activities.
+    static let maximumActivitiesPerOwner = 4
+
     private let policies: [ExtensionIdentifier: ExtensionActivityPolicy]
     private let clock: () -> TimeInterval
     /// In arrival order, so "most recent" survives equal start times.
@@ -115,6 +124,9 @@ final class ExtensionActivityCoordinator {
             return .success(renewed)
         }
 
+        guard activities.count(where: { $0.owner == owner }) < Self.maximumActivitiesPerOwner else {
+            return .failure(.tooMany)
+        }
         let activity = ExtensionActivity(id: request.id, owner: owner, kind: request.kind, priority: priority,
                                          startedAt: now, expiresAt: expiresAt)
         activities.append(activity)

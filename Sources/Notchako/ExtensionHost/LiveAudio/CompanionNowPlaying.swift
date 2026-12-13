@@ -1,9 +1,11 @@
+#if DIRECT_DISTRIBUTION
 import Foundation
 
-/// Now Playing for builds that talk to companion extensions. While Browser Live
-/// Audio is connected it follows every app through the companion; otherwise it
-/// follows Apple Music and Spotify itself, like the App Store build. Only one
-/// of the two feeds the notch at a time.
+/// Now Playing for the Direct edition. While Browser Live Audio is connected it
+/// follows every app through the companion; otherwise it follows Apple Music
+/// and Spotify itself, like the App Store build. Only one of the two feeds the
+/// notch at a time. App Store builds with companions never use it: their now
+/// playing is exactly the App Store edition's.
 @MainActor
 final class CompanionNowPlaying: NowPlayingSource {
     private enum Feed { case none, companion, fallback }
@@ -70,3 +72,4 @@ final class CompanionNowPlaying: NowPlayingSource {
         }
     }
 }
+#endif

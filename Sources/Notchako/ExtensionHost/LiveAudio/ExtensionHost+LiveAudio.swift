@@ -10,6 +10,8 @@ extension ExtensionHost {
             && status.lifecycle.report == .active
     }
 
+    #if DIRECT_DISTRIBUTION
     /// Bundle identifier of the app the companion says is playing (for example Safari).
     var liveAudioPlayingApplication: String? { liveAudio.playingApplication }
+    #endif
 }

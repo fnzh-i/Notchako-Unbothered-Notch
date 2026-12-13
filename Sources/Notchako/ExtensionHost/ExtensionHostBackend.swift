@@ -17,6 +17,8 @@ struct ExtensionBackendReport: Equatable, Sendable {
     var location: URL?
     var isRunning = false
     var permissions: [ExtensionPermission: ExtensionPermissionStatus] = [:]
+    /// The one-line description from the companion's manifest, once it was read.
+    var summary: String?
     /// One short line from the companion (`ExtensionStatusReport.message`).
     var detail: String?
     /// The companion's machine-readable reason (`ExtensionStatusReport.detail`).
@@ -83,6 +85,10 @@ protocol ExtensionHostBackend: AnyObject {
     /// Opens the companion app, showing its settings window when `settings` is true.
     /// Only ever called after a click.
     func open(_ id: ExtensionIdentifier, settings: Bool)
+    /// An event on a known topic from this companion failed to decode or
+    /// validate. Counted against its current connection, which ends after a
+    /// few (architecture section 5.4).
+    func reportSchemaFailure(for id: ExtensionIdentifier)
 }
 
 /// A backend that never finds, launches or sends anything, so every extension
@@ -114,6 +120,7 @@ final class InertExtensionBackend: ExtensionHostBackend {
     func noteUserAction(for id: ExtensionIdentifier) {}
     func send(_ command: ExtensionCommand, to id: ExtensionIdentifier, replaceable: Bool) -> Bool { false }
     func open(_ id: ExtensionIdentifier, settings: Bool) {}
+    func reportSchemaFailure(for id: ExtensionIdentifier) {}
 }
 
 /// The part of the backend one client may use: its own companion only.
@@ -131,6 +138,15 @@ struct ExtensionChannel {
     func send<P: ExtensionPayload>(_ payload: P, replaceable: Bool = false) -> Bool {
         guard let backend, let command = try? ExtensionCommand(payload) else { return false }
         return backend.send(command, to: id, replaceable: replaceable)
+    }
+
+    /// Decodes and validates an event from this companion. A failure is
+    /// counted against its connection and gives `nil`.
+    func decode<P: ExtensionPayload>(_ event: ExtensionEvent, as type: P.Type) -> P? {
+        do { return try event.decode(type) } catch {
+            backend?.reportSchemaFailure(for: id)
+            return nil
+        }
     }
 
     func setNeeded(_ needed: Bool) { backend?.setNeeded(needed, for: id) }

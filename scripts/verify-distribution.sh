@@ -101,6 +101,10 @@ case "$EDITION" in
     ;;
   appstore-companions)
     entitled com.apple.security.app-sandbox || fail "App Sandbox is off"
+    # The SDK needs more required-reason APIs than the shipped app, so this
+    # variant must carry its own manifest, not the shipped one.
+    cmp -s "$APP/Contents/Resources/PrivacyInfo.xcprivacy" Support/AppStore-Companions/PrivacyInfo.xcprivacy \
+      || fail "Privacy manifest is not Support/AppStore-Companions/PrivacyInfo.xcprivacy"
     no_files "notchwho|$MODELS|mediaremote" "Restricted resource present in App Store bundle"
     if grep -Ei "$RESTRICTED" "$TMP/symbols.txt" "$TMP/strings.txt"; then
       fail "Restricted module or model present in App Store executable"
@@ -121,8 +125,48 @@ case "$EDITION" in
     ;;
 esac
 
+# App Store builds must declare every required-reason API category their code
+# uses, with a reason. Only the categories that can be told from imported
+# symbols and selector names are checked here; the reasons are reviewed by hand.
+if [[ "$EDITION" != "direct" ]]; then
+  [[ -f "$APP/Contents/Resources/PrivacyInfo.xcprivacy" ]] || fail "Privacy manifest is missing"
+  python3 - "$APP/Contents/Resources/PrivacyInfo.xcprivacy" "$TMP/symbols.txt" "$TMP/strings.txt" <<'PY' || fail "Privacy manifest does not cover the APIs in use"
+import plistlib, re, sys
+manifest, symbols, strings = sys.argv[1:]
+declared = {}
+for entry in plistlib.load(open(manifest, "rb")).get("NSPrivacyAccessedAPITypes", []):
+    declared[entry.get("NSPrivacyAccessedAPIType")] = entry.get("NSPrivacyAccessedAPITypeReasons", [])
+imported = set()
+for line in open(symbols, errors="replace"):
+    parts = line.split()
+    if len(parts) >= 2 and parts[-2] == "U":
+        # x86_64 imports some file calls with a suffix, such as _stat$INODE64.
+        imported.add(re.sub(r"\$INODE64$", "", parts[-1]))
+selectors = {line.strip() for line in open(strings, errors="replace")}
+evidence = {
+    "NSPrivacyAccessedAPICategorySystemBootTime": ({"_mach_absolute_time"}, {"systemUptime"}),
+    "NSPrivacyAccessedAPICategoryFileTimestamp": (
+        {"_stat", "_lstat", "_fstat", "_fstatat", "_getattrlist", "_fgetattrlist", "_getattrlistat",
+         "_getattrlistbulk", "_NSFileCreationDate", "_NSFileModificationDate",
+         "_NSURLContentModificationDateKey", "_NSURLCreationDateKey"}, set()),
+    "NSPrivacyAccessedAPICategoryDiskSpace": (
+        {"_statfs", "_statvfs", "_fstatfs", "_fstatvfs", "_NSFileSystemFreeSize", "_NSFileSystemSize",
+         "_NSURLVolumeAvailableCapacityKey", "_NSURLVolumeAvailableCapacityForImportantUsageKey",
+         "_NSURLVolumeAvailableCapacityForOpportunisticUsageKey", "_NSURLVolumeTotalCapacityKey"}, set()),
+    "NSPrivacyAccessedAPICategoryUserDefaults": ({"_OBJC_CLASS_$_NSUserDefaults"}, set()),
+}
+missing = []
+for category, (names, methods) in evidence.items():
+    found = sorted((imported & names) | (selectors & methods))
+    if found and not declared.get(category):
+        missing.append(f"{category} (used through {', '.join(found)})")
+if missing:
+    sys.exit("Undeclared required-reason APIs: " + "; ".join(missing))
+PY
+fi
+
 # Extension hosts and companions meet in one app group, "<Team ID>.dev.fnsh.notchako".
-# A team-signed Direct build needs it; any app group present must be exactly that.
+# A team-signed extension host needs it; any app group present must be exactly that.
 if [[ "$EDITION" != "appstore" ]]; then
   TEAM="$(sed -n 's/^TeamIdentifier=//p' "$TMP/signature.txt")"
   if [[ "$TEAM" == "not set" ]]; then TEAM=""; fi
@@ -131,8 +175,8 @@ import plistlib, re, sys
 path, team, edition = sys.argv[1:]
 groups = plistlib.load(open(path, "rb")).get("com.apple.security.application-groups")
 if groups is None:
-    if team and edition == "direct":
-        sys.exit("A team-signed Direct build needs the application group <Team ID>.dev.fnsh.notchako")
+    if team:
+        sys.exit(f"A team-signed {edition} build needs the application group {team}.dev.fnsh.notchako")
     sys.exit(0)
 if not (isinstance(groups, list) and len(groups) == 1 and isinstance(groups[0], str)
         and re.fullmatch(r"[A-Z0-9]{10}\.dev\.fnsh\.notchako", groups[0])):

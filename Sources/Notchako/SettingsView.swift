@@ -165,10 +165,11 @@ private struct MusicPane: View {
                 .foregroundStyle(.white.opacity(0.45))
                 .lineLimit(2)
             #if EXTENSION_HOST
-            // Browsers and the live bars need system audio, which this build
-            // leaves to the Browser Live Audio extension.
+            // The live bars need system audio, which this build leaves to the
+            // Browser Live Audio extension. In Direct it also follows browsers;
+            // the App Store edition keeps its own now playing.
             HStack(spacing: 6) {
-                Text("Live audio bars and browser music come from the Browser Live Audio extension.")
+                Text(ExtensionsPane.musicNote)
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundStyle(.white.opacity(0.45))
                     .lineLimit(2)

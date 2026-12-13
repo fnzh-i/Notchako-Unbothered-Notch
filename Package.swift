@@ -80,10 +80,6 @@ if extensionHost {
 let extensionHostOnly = ["ExtensionHost", "UI/ExtensionActivities", "Settings/Extensions"]
 let notchWhoOnly = ["ExtensionHost/NotchWho", "UI/ExtensionActivities/NotchWho"]
 let builtInOnly = ["AudioLevelTap.swift", "NowPlayingAdapter.swift"]
-// The old in-process NotchWho screens. NotchWho is a companion app now, so
-// they are in no edition. Sources/NotchWho and Tests/NotchWhoTests are not
-// targets any more either.
-let retired = ["NotchWhoSettings.swift", "NotchWhoEnrollmentView.swift"]
 
 let package = Package(
     name: "Notchako",
@@ -98,7 +94,7 @@ let package = Package(
         .executableTarget(
             name: "Notchako",
             dependencies: ["FluidMotion"] + kitProducts,
-            exclude: retired + (extensionHost ? builtInOnly + (notchWhoExtension ? [] : notchWhoOnly) : extensionHostOnly),
+            exclude: extensionHost ? builtInOnly + (notchWhoExtension ? [] : notchWhoOnly) : extensionHostOnly,
             swiftSettings: editionSettings + [.unsafeFlags(["-Osize"], .when(configuration: .release))],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                                            "-Xlinker", "__info_plist", "-Xlinker", infoPlist,

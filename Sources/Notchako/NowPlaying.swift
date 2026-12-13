@@ -102,8 +102,9 @@ enum PlayerCommand: Equatable {
 /// Where Now Playing comes from. The GitHub build reads every app through
 /// the bundled MediaRemote adapter; the Mac App Store build talks to Apple
 /// Music and Spotify through Apple Events (public API, allowed in the sandbox).
-/// Builds that talk to companion extensions use Browser Live Audio when it is
-/// connected and Apple Events otherwise.
+/// The Direct edition uses Browser Live Audio when it is connected and Apple
+/// Events otherwise; the App Store edition with companions uses Apple Events
+/// only, exactly like the App Store edition.
 @MainActor
 protocol NowPlayingSource: AnyObject {
     var isAvailable: Bool { get }
@@ -136,9 +137,7 @@ final class NowPlayingController {
 
     static func defaultSource() -> NowPlayingSource {
         #if EXTENSION_HOST
-        // Every app through Browser Live Audio while it is connected,
-        // otherwise Apple Music and Spotify.
-        CompanionNowPlaying(companion: ExtensionHost.shared.liveAudio)
+        NotchModel.nowPlayingSource(extensions: .shared)
         #elseif APPSTORE
         ScriptedNowPlaying()
         #else

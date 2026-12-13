@@ -36,7 +36,14 @@ final class ExtensionHost {
         case NotchWhoExtension.identifier: [NotchWhoPhaseEvent.topic, NotchWhoStatusEvent.topic]
         #endif
         case BrowserLiveAudioExtension.identifier:
+            #if DIRECT_DISTRIBUTION
             [AudioLevelsEvent.topic, NowPlayingEvent.topic, NowPlayingArtworkEvent.topic]
+            #else
+            // App Store builds take only levels from it: now playing stays the
+            // App Store edition's own (Apple Music and Spotify), so the
+            // companion's now-playing messages are not even accepted.
+            [AudioLevelsEvent.topic]
+            #endif
         default: []
         }
     }
@@ -96,7 +103,7 @@ final class ExtensionHost {
     init(backend: (any ExtensionHostBackend)? = nil,
          preferences: ExtensionPreferenceStore? = nil,
          descriptors: [ExtensionDescriptor]? = nil,
-         clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
+         clock: @escaping @Sendable () -> TimeInterval = { ExtensionHostClock.now() },
          sessionGrace: TimeInterval = 10,
          reveal: @escaping (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) },
          openURL: @escaping (URL) -> Void = { NSWorkspace.shared.open($0) }) {
@@ -238,15 +245,22 @@ final class ExtensionHost {
                                       preference: statuses[index].lifecycle.preference)
         if updated != statuses[index] { statuses[index] = updated }
         if report.link == .connected && !wasConnected && updated.isEnabled { connected(report.id) }
+        #if NOTCHWHO_EXTENSION
+        if report.id == NotchWhoExtension.identifier, updated.isEnabled {
+            notchWho.statusChanged(connected: report.link == .connected, permissions: report.permissions)
+        }
+        #endif
     }
 
     private func received(_ event: ExtensionEvent, from id: ExtensionIdentifier) {
         guard status(of: id)?.isEnabled == true else { return }
+        // A body that does not decode counts against the connection, which
+        // ends after a few (architecture section 5.4).
         if event.carries(ExtensionActivityRequest.self) {
-            guard let request = try? event.decode(ExtensionActivityRequest.self) else { return }
+            guard let request = decode(event, as: ExtensionActivityRequest.self, from: id) else { return }
             coordinator.begin(request, from: id)
         } else if event.carries(ExtensionActivityEnd.self) {
-            guard let end = try? event.decode(ExtensionActivityEnd.self) else { return }
+            guard let end = decode(event, as: ExtensionActivityEnd.self, from: id) else { return }
             coordinator.end(end.id, from: id)
         } else {
             // Each client only ever hears its own companion.
@@ -257,6 +271,14 @@ final class ExtensionHost {
             case BrowserLiveAudioExtension.identifier: liveAudio.receive(event)
             default: break
             }
+        }
+    }
+
+    private func decode<P: ExtensionPayload>(_ event: ExtensionEvent, as type: P.Type,
+                                             from id: ExtensionIdentifier) -> P? {
+        do { return try event.decode(type) } catch {
+            backend.reportSchemaFailure(for: id)
+            return nil
         }
     }
 

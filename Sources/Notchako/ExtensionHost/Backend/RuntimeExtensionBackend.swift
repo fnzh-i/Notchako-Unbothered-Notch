@@ -269,6 +269,13 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         }
     }
 
+    func reportSchemaFailure(for id: ExtensionIdentifier) {
+        // Events reach the host only from the live connection, so the failure
+        // is counted against that one.
+        guard let connection = entries[id]?.connection, connection.currentEnd == nil else { return }
+        connection.reportSchemaFailure()
+    }
+
     // MARK: Discovery
 
     private func makeDiscovery() -> ExtensionDiscovery {
@@ -528,6 +535,7 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         report.reported = record.lifecycle.report
         report.hasFailure = record.lifecycle.hasFailure
         report.installedVersion = record.manifest?.version
+        report.summary = record.manifest?.summary
         report.location = record.location
         report.isRunning = entry.isRunning || record.lifecycle.link == .connected
         report.permissions = record.permissions

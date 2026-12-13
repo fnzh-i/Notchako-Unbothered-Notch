@@ -11,6 +11,15 @@
 #   → build/AppStore-Companions/Notchako.app, sandboxed and signed just for this Mac
 #
 # --native builds for this Mac only instead of a universal app.
+#
+# APPSTORE_COMPANIONS_SIGN_IDENTITY="Apple Distribution: Name (TEAMID)" signs with
+# that certificate instead of ad-hoc and adds the app group
+# "<TEAM_ID>.dev.fnsh.notchako", which is how companions find this app. It also
+# accepts "Apple Development: …" and "3rd Party Mac Developer Application: …".
+# TEAM_ID comes from the environment or, for distribution identities, from the
+# brackets at the end of the identity (an Apple Development identity has a
+# personal ID there, so it needs TEAM_ID). Ad-hoc builds get no app group.
+#
 # NOTCHAKO_BUILD_ROOT moves all output (default: build/ in this repository).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,6 +27,23 @@ cd "$(dirname "$0")/.."
 NATIVE=0
 if [[ "${1:-}" == "--native" ]]; then NATIVE=1; shift; fi
 if (( $# )); then echo "Usage: scripts/appstore-companions.sh [--native]" >&2; exit 2; fi
+IDENTITY="${APPSTORE_COMPANIONS_SIGN_IDENTITY:--}"
+case "$IDENTITY" in
+  -|"Apple Development:"*|"Apple Distribution:"*|"3rd Party Mac Developer Application:"*) ;;
+  *) echo "APPSTORE_COMPANIONS_SIGN_IDENTITY must name an Apple Development, Apple Distribution or 3rd Party Mac Developer Application certificate." >&2; exit 2 ;;
+esac
+TEAM=""
+if [[ "$IDENTITY" != "-" ]]; then
+  BRACKETS=""
+  if [[ "$IDENTITY" != "Apple Development:"* && "$IDENTITY" =~ \(([^()]*)\)$ ]]; then BRACKETS="${BASH_REMATCH[1]}"; fi
+  TEAM="${TEAM_ID:-$BRACKETS}"
+  if [[ ! "$TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
+    echo "Set TEAM_ID to the 10 character Team ID, or use a distribution identity that ends in (TEAMID)." >&2; exit 2
+  fi
+  if [[ -n "$BRACKETS" && "$BRACKETS" != "$TEAM" ]]; then
+    echo "APPSTORE_COMPANIONS_SIGN_IDENTITY belongs to a different team than TEAM_ID." >&2; exit 2
+  fi
+fi
 # This variant is an extension host: it compiles the shared SDK from the sibling
 # Notchako-Extensions checkout unless a pinned commit is chosen instead.
 if [[ -z "${NOTCHAKO_EXTENSIONKIT_URL:-}" ]]; then
@@ -34,7 +60,9 @@ BUILD_ROOT="$(cd "$BUILD_ROOT" && pwd)"
 OUT="$BUILD_ROOT/AppStore-Companions"
 SCRATCH="$OUT/swiftpm"
 INFO=Configuration/AppStore-Companions-Info.plist
-ENTITLEMENTS=Configuration/AppStore-Companions.entitlements
+# This variant links the SDK, which needs more required-reason APIs than the
+# shipped app, so it has its own privacy manifest.
+PRIVACY=Support/AppStore-Companions/PrivacyInfo.xcprivacy
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO")
 BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$INFO")
 # Assembled and signed outside synced folders (Finder tags break the signature).
@@ -43,25 +71,50 @@ trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Notchako.app"
 
 echo "Building Notchako $VERSION ($BUILD), App Store variant with companions, for local validation…"
-FLAGS=(-c release --scratch-path "$SCRATCH")
+# SwiftPM hands the SDK to the linker as --sysroot, so the linker records the
+# deployment target (15.0) as the SDK version. Giving the same SDK as -isysroot
+# records the real one. The minimum macOS version stays 15.0.
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+FLAGS=(-c release --scratch-path "$SCRATCH"
+       -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$SDK")
 if (( ! NATIVE )); then FLAGS+=(--arch arm64 --arch x86_64); fi
 NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1 swift build "${FLAGS[@]}"
 BIN="$(NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1 swift build "${FLAGS[@]}" --show-bin-path)/Notchako"
 
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Notchako"
+# Drop local symbol tables (about 60% of the binary); global symbols stay for crash logs.
+strip -x "$APP/Contents/MacOS/Notchako"
 cp "$INFO" "$APP/Contents/Info.plist"
 cp Support/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-cp Support/AppStore/PrivacyInfo.xcprivacy "$APP/Contents/Resources/PrivacyInfo.xcprivacy"
+cp "$PRIVACY" "$APP/Contents/Resources/PrivacyInfo.xcprivacy"
 printf "APPL????" > "$APP/Contents/PkgInfo"
 xattr -cr "$APP"
 
-# Signed only for this Mac, with the sandbox on. Without a Team ID there is no
-# app group, so this build cannot reach release companions; it is for checks.
-codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign - "$APP"
+# The app group needs the Team ID, so it goes into a copy, never the file in the repository.
+ENTITLEMENTS="$STAGE/AppStore-Companions.entitlements"
+cp Configuration/AppStore-Companions.entitlements "$ENTITLEMENTS"
+if [[ -n "$TEAM" ]]; then
+  /usr/libexec/PlistBuddy -c 'Add :com.apple.security.application-groups array' \
+    -c "Add :com.apple.security.application-groups:0 string $TEAM.dev.fnsh.notchako" "$ENTITLEMENTS" >/dev/null
+fi
+codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
+if [[ -n "$TEAM" ]]; then
+  # The group must belong to the team that really signed the app.
+  SIGNED_TEAM="$(codesign -d --verbose=2 "$APP" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+  if [[ "$SIGNED_TEAM" != "$TEAM" ]]; then
+    echo "The certificate belongs to team ${SIGNED_TEAM:-none}, not TEAM_ID $TEAM." >&2; exit 1
+  fi
+fi
 scripts/verify-distribution.sh appstore-companions "$APP"
 
 rm -rf "$OUT/Notchako.app"
 ditto "$APP" "$OUT/Notchako.app"
-echo "Built $OUT/Notchako.app (sandboxed local validation build; never uploaded)."
+if [[ "$IDENTITY" == "-" ]]; then
+  if [[ -n "${TEAM_ID:-}" ]]; then echo "TEAM_ID is ignored without APPSTORE_COMPANIONS_SIGN_IDENTITY."; fi
+  echo "Built $OUT/Notchako.app (sandboxed local validation build; never uploaded)."
+  echo "Ad-hoc signed, so it has no app group and cannot reach release companions."
+else
+  echo "Built $OUT/Notchako.app, signed for team $TEAM with app group $TEAM.dev.fnsh.notchako (local validation build; never uploaded)."
+fi

@@ -75,7 +75,12 @@ mkdir -p "$OUT"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/notchako-direct.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Notchako Direct.app"
-FLAGS=(-c "$CONFIGURATION" --scratch-path "$SCRATCH")
+# SwiftPM hands the SDK to the linker as --sysroot, so the linker records the
+# deployment target (15.0) as the SDK version. Giving the same SDK as -isysroot
+# records the real one. The minimum macOS version stays 15.0.
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+FLAGS=(-c "$CONFIGURATION" --scratch-path "$SCRATCH"
+       -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$SDK")
 if (( ! NATIVE )); then FLAGS+=(--arch arm64 --arch x86_64); fi
 NOTCHAKO_EDITION=direct swift build "${FLAGS[@]}"
 BIN="$(NOTCHAKO_EDITION=direct swift build "${FLAGS[@]}" --show-bin-path)/Notchako"

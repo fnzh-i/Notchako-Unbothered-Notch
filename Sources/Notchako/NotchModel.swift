@@ -120,11 +120,23 @@ final class NotchModel {
         let extensions = extensions ?? .shared
         self.extensions = extensions
         audioLevels = extensions.liveAudio
-        nowPlaying = NowPlayingController(source: CompanionNowPlaying(companion: extensions.liveAudio))
+        nowPlaying = NowPlayingController(source: Self.nowPlayingSource(extensions: extensions))
         #if NOTCHWHO_EXTENSION
         // The companion must not hold the camera while the mirror uses it.
         camera.onUseChange = { [weak self] _ in self?.updateCameraLease() }
         extensions.notchWho.onPhaseChange = { [weak self] phase in self?.notchWhoPhaseChanged(phase) }
+        #endif
+    }
+
+    /// Where now playing comes from in builds that talk to companions. Direct
+    /// follows every app through Browser Live Audio while it is connected. The
+    /// App Store edition with companions keeps the App Store edition's own
+    /// source (Apple Music and Spotify): Browser Live Audio only feeds the bars.
+    static func nowPlayingSource(extensions: ExtensionHost) -> NowPlayingSource {
+        #if DIRECT_DISTRIBUTION
+        CompanionNowPlaying(companion: extensions.liveAudio)
+        #else
+        ScriptedNowPlaying()
         #endif
     }
     #else

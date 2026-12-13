@@ -4,16 +4,18 @@ import NotchakoExtensionKit
 import os
 
 /// Browser Live Audio, as the notch sees it: band levels for the music bars
-/// and what is playing in any app. No audio ever reaches the host; only a few
-/// bytes of levels and the track text.
+/// and, in Direct, what is playing in any app. No audio ever reaches the host;
+/// only a few bytes of levels and the track text.
 ///
 /// - As an `AudioLevelSource` it stands in for the in-process tap: same two
 ///   calls, safe from any thread.
-/// - As a `NowPlayingSource` it feeds `CompanionNowPlaying`, which falls back to
-///   Apple Music and Spotify while the companion is not connected.
+/// - In Direct, as a `NowPlayingSource` it feeds `CompanionNowPlaying`, which
+///   falls back to Apple Music and Spotify while the companion is not connected.
+///   App Store builds never ask it what is playing: their now playing is the
+///   App Store edition's own.
 @Observable
 @MainActor
-final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
+final class LiveAudioExtensionClient: AudioLevelSource {
     nonisolated static let identifier = BrowserLiveAudioExtension.identifier
     /// Levels older than this are not live any more (same as the tap).
     nonisolated static let staleAfter: TimeInterval = 1
@@ -32,20 +34,22 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
     private(set) var isConnected = false
     /// The bars want live levels.
     private(set) var captureWanted = false
+    /// Called when the companion connects or goes away.
+    @ObservationIgnored var onConnectionChange: ((Bool) -> Void)?
+    #if DIRECT_DISTRIBUTION
     /// The notch wants to know what is playing.
     private(set) var nowPlayingWanted = false
     /// The app the companion says is playing (for example Safari), while it is connected.
     private(set) var playingApplication: String?
-    /// Called when the companion connects or goes away.
-    @ObservationIgnored var onConnectionChange: ((Bool) -> Void)?
-
-    @ObservationIgnored private let channel: ExtensionChannel
     @ObservationIgnored private var update: (@MainActor (NowPlayingInfo?, Data?) -> Void)?
     @ObservationIgnored private var info: NowPlayingInfo?
     @ObservationIgnored private var artworkID: String?
+    #endif
+
+    @ObservationIgnored private let channel: ExtensionChannel
 
     init(channel: ExtensionChannel,
-         clock: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+         clock: @escaping @Sendable () -> TimeInterval = { ExtensionHostClock.now() }) {
         self.channel = channel
         self.clock = clock
     }
@@ -73,6 +77,7 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
         updateNeeded()
     }
 
+    #if DIRECT_DISTRIBUTION
     // MARK: NowPlayingSource
 
     var isAvailable: Bool { isConnected }
@@ -108,12 +113,14 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
         }
         channel.send(playback)
     }
+    #endif
 
     // MARK: From the companion
 
+    /// A body that does not decode is counted against the connection.
     func receive(_ event: ExtensionEvent) {
         if event.carries(AudioLevelsEvent.self) {
-            guard captureWanted, let levels = try? event.decode(AudioLevelsEvent.self) else { return }
+            guard let levels = channel.decode(event, as: AudioLevelsEvent.self), captureWanted else { return }
             let given = Array(levels.levels.prefix(AudioBands.count))
             let values = given + [Float](repeating: 0, count: AudioBands.count - given.count)
             let now = clock()
@@ -121,18 +128,21 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
                 state.levels = values
                 if levels.signal { state.lastSignal = now }
             }
-        } else if event.carries(NowPlayingEvent.self) {
-            guard nowPlayingWanted, let playing = try? event.decode(NowPlayingEvent.self) else { return }
+        }
+        #if DIRECT_DISTRIBUTION
+        if event.carries(NowPlayingEvent.self) {
+            guard let playing = channel.decode(event, as: NowPlayingEvent.self), nowPlayingWanted else { return }
             info = playing.info.map(Self.info(from:))
             artworkID = info == nil ? nil : playing.artworkID
             setPlayingApplication(info?.appBundleID)
             update?(info, nil)
         } else if event.carries(NowPlayingArtworkEvent.self) {
             // Artwork for an earlier track can arrive late; only the current one counts.
-            guard nowPlayingWanted, let artwork = try? event.decode(NowPlayingArtworkEvent.self),
+            guard let artwork = channel.decode(event, as: NowPlayingArtworkEvent.self), nowPlayingWanted,
                   info != nil, artwork.artworkID == artworkID else { return }
             update?(info, artwork.data)
         }
+        #endif
     }
 
     func companionConnected() {
@@ -140,7 +150,9 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
         isConnected = true
         // A fresh session knows nothing: repeat what Notchako wants.
         sendCapture()
+        #if DIRECT_DISTRIBUTION
         channel.send(NowPlayingSubscription(enabled: nowPlayingWanted))
+        #endif
         onConnectionChange?(true)
     }
 
@@ -148,16 +160,20 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
     func companionResumed() {
         guard isConnected else { return }
         sendCapture()
+        #if DIRECT_DISTRIBUTION
         channel.send(NowPlayingSubscription(enabled: nowPlayingWanted))
+        #endif
     }
 
     func companionDisconnected() {
         clearLevels()
+        #if DIRECT_DISTRIBUTION
         let showed = info != nil
         info = nil
         artworkID = nil
         setPlayingApplication(nil)
         if showed { update?(nil, nil) }
+        #endif
         guard isConnected else { return }
         isConnected = false
         onConnectionChange?(false)
@@ -180,20 +196,28 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
         channel.send(AudioCaptureCommand(enabled: captureWanted, bandCount: AudioBands.count), replaceable: true)
     }
 
+    #if DIRECT_DISTRIBUTION
     private func setPlayingApplication(_ bundleIdentifier: String?) {
         if playingApplication != bundleIdentifier { playingApplication = bundleIdentifier }
     }
+    #endif
 
     /// Forgets the levels; whether the companion visualizes is the coordinator's to say.
     private func clearLevels() {
         shared.withLock { $0 = Levels(visualizing: $0.visualizing) }
     }
 
-    /// Wanted while it is on and Notchako wants now-playing data or live levels.
+    /// Wanted while it is on and Notchako wants live levels (or, in Direct,
+    /// now-playing data).
     private func updateNeeded() {
+        #if DIRECT_DISTRIBUTION
         channel.setNeeded(captureWanted || nowPlayingWanted)
+        #else
+        channel.setNeeded(captureWanted)
+        #endif
     }
 
+    #if DIRECT_DISTRIBUTION
     static func info(from snapshot: NowPlayingSnapshot) -> NowPlayingInfo {
         NowPlayingInfo(title: snapshot.title, artist: snapshot.artist, album: snapshot.album,
                        bundleID: snapshot.bundleIdentifier, appBundleID: snapshot.applicationBundleIdentifier,
@@ -201,4 +225,9 @@ final class LiveAudioExtensionClient: AudioLevelSource, NowPlayingSource {
                        elapsed: snapshot.elapsed, timestamp: snapshot.timestamp, shuffleMode: snapshot.shuffleMode,
                        repeatMode: snapshot.repeatMode, supportedCommands: Set(snapshot.supportedCommands))
     }
+    #endif
 }
+
+#if DIRECT_DISTRIBUTION
+extension LiveAudioExtensionClient: NowPlayingSource {}
+#endif

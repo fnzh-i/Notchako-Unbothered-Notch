@@ -12,6 +12,23 @@ final class NotchWhoExtensionClient {
     /// How long the companion stays wanted after its activity ends, so a quick
     /// second try does not relaunch it (architecture section 10).
     nonisolated static let defaultGrace: TimeInterval = 10
+    /// Longest wait after a click for the companion to start, connect and
+    /// begin what was asked. Covers a slow launch (8 s) and handshake (5 s)
+    /// with room to spare; after it Notchako lets go so nothing hangs.
+    nonisolated static let defaultLaunchLimit: TimeInterval = 30
+    /// Longest wait for the answer to a permission request. The user may take
+    /// a while at the macOS camera prompt.
+    nonisolated static let defaultPermissionLimit: TimeInterval = 60
+
+    /// What a click still waits for before the grace may start.
+    enum Waiting: Equatable {
+        /// The companion connected, so the queued command reached it.
+        case connection
+        /// A test: its session began (an activity or a first phase arrived).
+        case session
+        /// A permission request: the companion reported the answer.
+        case permission(ExtensionPermission)
+    }
 
     /// What the mascot shows. `.idle` when nothing is presented.
     private(set) var phase: NotchWhoPhase = .idle
@@ -22,30 +39,46 @@ final class NotchWhoExtensionClient {
     /// Called on every phase change, including `.idle` when the activity ends,
     /// expires or the companion disconnects.
     @ObservationIgnored var onPhaseChange: ((NotchWhoPhase) -> Void)?
+    /// What the last click still waits for; `nil` once it arrived or the limit passed.
+    @ObservationIgnored private(set) var waiting: Waiting?
+    /// Whether Notchako currently wants the companion running.
+    var isWanted: Bool { needed }
 
     @ObservationIgnored private let coordinator: ExtensionActivityCoordinator
     @ObservationIgnored private let channel: ExtensionChannel
     @ObservationIgnored private let grace: TimeInterval
+    @ObservationIgnored private let launchLimit: TimeInterval
+    @ObservationIgnored private let permissionLimit: TimeInterval
     /// The activity the current phase belongs to.
     @ObservationIgnored private var activity: UUID?
+    /// A NotchWho activity is in the coordinator (a session is on screen).
+    @ObservationIgnored private var holdsSession = false
+    @ObservationIgnored private var isConnected = false
     @ObservationIgnored private var needed = false
     @ObservationIgnored private var release: DispatchWorkItem?
+    @ObservationIgnored private var limit: DispatchWorkItem?
 
     init(coordinator: ExtensionActivityCoordinator, channel: ExtensionChannel,
-         grace: TimeInterval = NotchWhoExtensionClient.defaultGrace) {
+         grace: TimeInterval = NotchWhoExtensionClient.defaultGrace,
+         launchLimit: TimeInterval = NotchWhoExtensionClient.defaultLaunchLimit,
+         permissionLimit: TimeInterval = NotchWhoExtensionClient.defaultPermissionLimit) {
         self.coordinator = coordinator
         self.channel = channel
         self.grace = grace
+        self.launchLimit = launchLimit
+        self.permissionLimit = permissionLimit
     }
 
     // MARK: From the companion
 
+    /// A body that does not decode is counted against the connection.
     func receive(_ event: ExtensionEvent) {
         if event.carries(NotchWhoPhaseEvent.self) {
-            guard let update = try? event.decode(NotchWhoPhaseEvent.self) else { return }
+            guard let update = channel.decode(event, as: NotchWhoPhaseEvent.self) else { return }
             // Only the session the notch is presenting may change the mascot.
             guard coordinator.holds(update.activity, ownedBy: Self.identifier) else { return }
             activity = update.activity
+            if waiting == .session { stopWaiting() }
             if update.phase == .idle {
                 // The companion is done; its activity ends with the phase.
                 coordinator.end(update.activity, from: Self.identifier)
@@ -56,21 +89,47 @@ final class NotchWhoExtensionClient {
                 show(update.phase)
             }
         } else if event.carries(NotchWhoStatusEvent.self) {
-            status = try? event.decode(NotchWhoStatusEvent.self)
+            guard let update = channel.decode(event, as: NotchWhoStatusEvent.self) else { return }
+            status = update
         }
     }
 
-    /// The coordinator's activities changed: an ended or expired session goes idle.
+    /// The coordinator's activities changed: a session that began stops the
+    /// launch wait; an ended or expired one goes idle and starts the grace.
     func activitiesChanged() {
-        guard let current = activity, !coordinator.holds(current, ownedBy: Self.identifier) else { return }
-        activity = nil
-        show(.idle)
-        releaseAfterGrace()
+        let holding = coordinator.activities.contains { $0.owner == Self.identifier }
+        if holding, !holdsSession {
+            holdsSession = true
+            if waiting == .session { stopWaiting() }
+        }
+        if let current = activity, !coordinator.holds(current, ownedBy: Self.identifier) {
+            activity = nil
+            show(.idle)
+        }
+        if !holding, holdsSession {
+            holdsSession = false
+            releaseAfterGrace()
+        }
     }
 
     func companionConnected() {
+        isConnected = true
         // The companion starts fresh; tell it whether the mirror holds the camera.
         if hostCameraInUse { channel.send(NotchWhoCommand(action: .hostCameraBusy)) }
+        // Commands queued for the start were delivered with the connection.
+        if waiting == .connection {
+            stopWaiting()
+            releaseAfterGrace()
+        }
+    }
+
+    /// The companion's facts changed. A permission request is answered once a
+    /// live connection reports anything but "not asked yet" for it.
+    func statusChanged(connected: Bool, permissions: [ExtensionPermission: ExtensionPermissionStatus]) {
+        guard connected, case .permission(let permission)? = waiting,
+              let answer = permissions[permission], answer != .notDetermined else { return }
+        stopWaiting()
+        releaseAfterGrace()
     }
 
     /// The Mac woke and the companion resumed: repeat who holds the camera.
@@ -79,20 +138,25 @@ final class NotchWhoExtensionClient {
     }
 
     func companionDisconnected() {
+        isConnected = false
         // The coordinator already dropped the activities; this covers a phase
         // that arrived without one still being on screen.
         activity = nil
         show(.idle)
+        // A click still waiting keeps it wanted until its limit, so a
+        // reconnect can still deliver what was asked.
     }
 
     // MARK: From the user
 
-    /// Runs one verification session. Only ever called after a click.
+    /// Runs one verification session. Only ever called after a click. The
+    /// grace starts when the session ends, not at the click, so a slow start
+    /// does not make Notchako let go before the session begins.
     func startTest() {
         channel.userActed()
         want()
         channel.send(NotchWhoCommand(action: .startTest))
-        releaseAfterGrace()
+        wait(for: .session, limit: launchLimit)
     }
 
     func cancel() {
@@ -104,7 +168,7 @@ final class NotchWhoExtensionClient {
         channel.userActed()
         want()
         if !channel.send(NotchWhoCommand(action: .openEnrollment)) { channel.open(settings: true) }
-        releaseAfterGrace()
+        afterCommand()
     }
 
     /// Shows NotchWho's own settings window.
@@ -113,7 +177,7 @@ final class NotchWhoExtensionClient {
         want()
         let command = ExtensionLifecycleCommand(action: .openSettings)
         if !channel.send(command) { channel.open(settings: true) }
-        releaseAfterGrace()
+        afterCommand()
     }
 
     /// Lets NotchWho ask macOS for a permission in its own name. Only ever
@@ -124,7 +188,9 @@ final class NotchWhoExtensionClient {
         let command = ExtensionLifecycleCommand(action: .requestPermission, permission: permission)
         // Cannot be started: its window explains the permission instead.
         if !channel.send(command) { channel.open(settings: true) }
-        releaseAfterGrace()
+        // Stays wanted until the answer arrives, so a user who takes a while at
+        // the macOS prompt still sees the page update.
+        wait(for: .permission(permission), limit: permissionLimit)
     }
 
     /// The mirror started or stopped using the camera.
@@ -150,18 +216,55 @@ final class NotchWhoExtensionClient {
         channel.setNeeded(true)
     }
 
-    /// The companion stays wanted while a session is on screen, then for a short grace.
+    /// After a command that opens one of NotchWho's windows: the grace starts
+    /// once the command reached the companion.
+    private func afterCommand() {
+        if isConnected {
+            stopWaiting()
+            releaseAfterGrace()
+        } else {
+            wait(for: .connection, limit: launchLimit)
+        }
+    }
+
+    /// Keeps the companion wanted until `what` arrives, but never longer than `limit`.
+    private func wait(for what: Waiting, limit seconds: TimeInterval) {
+        waiting = what
+        limit?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.waiting == what else { return }
+            self.limit = nil
+            self.waiting = nil
+            self.releaseIfIdle()
+        }
+        limit = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    private func stopWaiting() {
+        waiting = nil
+        limit?.cancel()
+        limit = nil
+    }
+
+    /// The companion stays wanted while a session is on screen or a click
+    /// waits for something, then for a short grace.
     private func releaseAfterGrace() {
         guard needed else { return }
         release?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.release = nil
-            if let current = self.activity, self.coordinator.holds(current, ownedBy: Self.identifier) { return }
-            self.needed = false
-            self.channel.setNeeded(false)
+            self.releaseIfIdle()
         }
         release = work
         DispatchQueue.main.asyncAfter(deadline: .now() + grace, execute: work)
+    }
+
+    private func releaseIfIdle() {
+        guard needed, waiting == nil, !holdsSession else { return }
+        if let current = activity, coordinator.holds(current, ownedBy: Self.identifier) { return }
+        needed = false
+        channel.setNeeded(false)
     }
 }

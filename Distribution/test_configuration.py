@@ -159,15 +159,14 @@ class DistributionConfigurationTests(unittest.TestCase):
         self.assertNotEqual(dump(("appstore", "yes")).returncode, 0)
 
     def test_target_membership_keeps_the_variants_apart(self):
-        retired = {"NotchWhoSettings.swift", "NotchWhoEnrollmentView.swift"}
         host_only = {"ExtensionHost", "UI/ExtensionActivities", "Settings/Extensions"}
         built_in = {"AudioLevelTap.swift", "NowPlayingAdapter.swift"}
         notchwho = {"ExtensionHost/NotchWho", "UI/ExtensionActivities/NotchWho"}
         expected = {
-            LEGACY: retired | host_only,
-            APPSTORE: retired | host_only,
-            COMPANIONS: retired | built_in | notchwho,
-            DIRECT: retired | built_in,
+            LEGACY: host_only,
+            APPSTORE: host_only,
+            COMPANIONS: built_in | notchwho,
+            DIRECT: built_in,
         }
         for variant, excluded in expected.items():
             with self.subTest(variant=variant):

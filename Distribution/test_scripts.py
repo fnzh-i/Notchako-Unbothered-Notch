@@ -1,9 +1,15 @@
-"""Packaging script and edition configuration checks; builds, signs and launches nothing."""
+"""Packaging script and edition configuration checks.
+
+Nothing here builds Notchako, uploads or launches anything. The verifier cases
+compile a tiny stand-in executable and sign it ad-hoc in a temporary folder.
+"""
 import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +24,13 @@ EDITIONS = {
 }
 # The shipped release paths must not change while the companion variants are built.
 UNCHANGED = ["scripts/appstore.sh", "scripts/bundle.sh"]
+# Everything the shipped App Store app is made from; the variant keeps its own copies.
+UNCHANGED_FOLDERS = ["Support/AppStore"]
+SHIPPED_PRIVACY = "Support/AppStore/PrivacyInfo.xcprivacy"
+COMPANIONS_PRIVACY = "Support/AppStore-Companions/PrivacyInfo.xcprivacy"
+# What the linker needs to record the real SDK version instead of the deployment target.
+SDK_FLAG = "-Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc \"$SDK\""
+SIGNING_VARIABLES = {"DIRECT_SIGN_IDENTITY", "APPSTORE_COMPANIONS_SIGN_IDENTITY", "TEAM_ID", "NOTCHAKO_BUILD_ROOT"}
 # Placeholders used in comments; any other ten character team in an identity is a real one.
 PLACEHOLDER_TEAMS = {"ABCDE12345"}
 
@@ -39,7 +52,12 @@ def text_files():
 
 def run_script(name, *args, **env):
     environment = {key: value for key, value in os.environ.items()
-                   if key not in {"DIRECT_SIGN_IDENTITY", "TEAM_ID", "NOTCHAKO_BUILD_ROOT"}}
+                   if key not in SIGNING_VARIABLES | {"NOTCHAKO_EXTENSIONKIT_URL"}}
+    # A case that gets past the option checks by mistake stops at the missing SDK
+    # (status 1) and, should it get further, writes into a throwaway folder.
+    scratch = Path(tempfile.gettempdir()) / "notchako-script-tests"
+    environment["NOTCHAKO_EXTENSIONKIT_PATH"] = str(scratch / "no-sdk")
+    environment["NOTCHAKO_BUILD_ROOT"] = str(scratch / "build")
     environment.update(env)
     return subprocess.run(["bash", str(SCRIPTS / name), *args], cwd=ROOT, env=environment,
                           capture_output=True, text=True, timeout=60)
@@ -94,15 +112,67 @@ class ScriptTests(unittest.TestCase):
                     self.skipTest("git history is not available")
                 self.assertEqual((ROOT / path).read_bytes(), committed.stdout)
 
+    def test_shipped_app_store_files_match_the_last_commit(self):
+        for folder in UNCHANGED_FOLDERS:
+            listed = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", "HEAD", folder],
+                                    capture_output=True, text=True)
+            if listed.returncode != 0 or not listed.stdout.strip():
+                self.skipTest("git history is not available")
+            committed = set(listed.stdout.split())
+            present = {str(path.relative_to(ROOT)) for path in (ROOT / folder).rglob("*")
+                       if path.is_file() and path.name != ".DS_Store"}
+            self.assertEqual(present, committed, folder)
+            for path in sorted(committed):
+                with self.subTest(path=path):
+                    blob = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"], capture_output=True)
+                    self.assertEqual((ROOT / path).read_bytes(), blob.stdout)
+
     def test_companions_script_never_uploads(self):
         source = (SCRIPTS / "appstore-companions.sh").read_text()
         for word in ["altool", "notarytool", "productbuild", "--upload", "appstoreconnect", "provisionprofile"]:
             self.assertNotIn(word, source)
-        self.assertIn("--sign -", source)
+        # Ad-hoc unless a certificate is named, and never with a secure timestamp (nothing is submitted).
+        self.assertIn('IDENTITY="${APPSTORE_COMPANIONS_SIGN_IDENTITY:--}"', source)
+        self.assertIn('--sign "$IDENTITY"', source)
+        self.assertNotIn("--timestamp", source)
         self.assertIn("NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1 swift build", source)
         self.assertIn("Configuration/AppStore-Companions-Info.plist", source)
         self.assertIn("Configuration/AppStore-Companions.entitlements", source)
         self.assertIn("App Review", source.split("set -euo pipefail")[0])
+
+    def test_companions_script_copies_its_own_privacy_manifest(self):
+        source = (SCRIPTS / "appstore-companions.sh").read_text()
+        self.assertIn(f"PRIVACY={COMPANIONS_PRIVACY}", source)
+        self.assertIn('cp "$PRIVACY" "$APP/Contents/Resources/PrivacyInfo.xcprivacy"', source)
+        self.assertNotIn(SHIPPED_PRIVACY, source)
+
+    def test_companions_script_strips_before_signing(self):
+        lines = [line.strip() for line in (SCRIPTS / "appstore-companions.sh").read_text().splitlines()]
+        strip = lines.index('strip -x "$APP/Contents/MacOS/Notchako"')
+        copy = lines.index('cp "$BIN" "$APP/Contents/MacOS/Notchako"')
+        sign = next(i for i, line in enumerate(lines) if line.startswith("codesign --force"))
+        self.assertLess(copy, strip)
+        self.assertLess(strip, sign)
+
+    def test_companions_script_adds_the_app_group_to_a_copy_only(self):
+        source = (SCRIPTS / "appstore-companions.sh").read_text()
+        self.assertIn("Add :com.apple.security.application-groups:0 string $TEAM.dev.fnsh.notchako", source)
+        self.assertIn('if [[ -n "$TEAM" ]]; then', source)
+        for line in source.splitlines():
+            if "Configuration/AppStore-Companions.entitlements" in line and not line.lstrip().startswith("#"):
+                self.assertTrue(line.lstrip().startswith("cp "), line)
+        # The group must belong to the team that really signed the app.
+        self.assertIn("TeamIdentifier=", source)
+
+    def test_extension_host_scripts_record_the_real_sdk_version(self):
+        for name in ["appstore-companions.sh", "direct.sh"]:
+            with self.subTest(script=name):
+                source = (SCRIPTS / name).read_text()
+                self.assertIn('SDK="$(xcrun --sdk macosx --show-sdk-path)"', source)
+                self.assertIn(SDK_FLAG, " ".join(source.split()))
+                # The minimum macOS version is not touched.
+                self.assertNotIn("macosx-version-min", source)
+                self.assertNotIn("-target", source)
 
     def test_verifier_is_read_only(self):
         source = (SCRIPTS / "verify-distribution.sh").read_text()
@@ -161,6 +231,147 @@ class DirectScriptArgumentTests(unittest.TestCase):
 
     def test_verifier_refuses_unknown_editions(self):
         self.assertEqual(run_script("verify-distribution.sh", "github", str(ROOT)).returncode, 2)
+
+
+class CompanionsScriptArgumentTests(unittest.TestCase):
+    """Each case stops before anything is built or signed."""
+
+    def companions(self, identity, team=None):
+        env = {"APPSTORE_COMPANIONS_SIGN_IDENTITY": identity}
+        if team is not None:
+            env["TEAM_ID"] = team
+        return run_script("appstore-companions.sh", **env)
+
+    def test_only_app_store_identities_are_accepted(self):
+        for identity in ["Developer ID Application: Example (ABCDE12345)", "Example (ABCDE12345)",
+                         "Mac Installer Distribution: Example (ABCDE12345)"]:
+            with self.subTest(identity=identity):
+                self.assertEqual(self.companions(identity).returncode, 2)
+
+    def test_team_id_must_match_a_distribution_identity(self):
+        for prefix in ["Apple Distribution", "3rd Party Mac Developer Application"]:
+            with self.subTest(prefix=prefix):
+                result = self.companions(f"{prefix}: Example (ABCDE12345)", team="ZYXWV98765")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("different team", result.stderr)
+
+    def test_team_id_must_be_ten_capital_letters_or_digits(self):
+        for team in ["short", "abcde12345", "ABCDE123456"]:
+            with self.subTest(team=team):
+                result = self.companions("Apple Distribution: Example (ABCDE12345)", team=team)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("TEAM_ID", result.stderr)
+
+    def test_development_identities_need_an_explicit_team_id(self):
+        # The brackets of an Apple Development identity hold a personal ID, not the team.
+        result = self.companions("Apple Development: Example (ABCDE12345)")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("TEAM_ID", result.stderr)
+
+    def test_valid_identities_get_past_the_option_checks(self):
+        # They stop at the missing SDK that run_script points to, before building.
+        for identity, team in [("Apple Distribution: Example (ABCDE12345)", None),
+                               ("3rd Party Mac Developer Application: Example (ABCDE12345)", "ABCDE12345"),
+                               ("Apple Development: Example (PERSONAL01)", "ABCDE12345"), ("-", None)]:
+            with self.subTest(identity=identity):
+                result = self.companions(identity, team=team)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("NotchakoExtensionKit not found", result.stderr)
+
+
+def tool(name):
+    return subprocess.run(["xcrun", "--find", name], capture_output=True).returncode == 0
+
+
+@unittest.skipUnless(shutil.which("codesign") and tool("clang"), "needs clang and codesign")
+class VerifierTests(unittest.TestCase):
+    """Runs the verifier on a tiny stand-in app, signed ad-hoc in a temporary folder."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="notchako-verify-"))
+
+    def tearDown(self):
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def make_app(self, edition, privacy, groups=None, source="int main(void) { return 0; }"):
+        info, entitlements = {
+            "appstore": ("Support/Info.plist", "Support/AppStore/Notchako.entitlements"),
+            "appstore-companions": ("Configuration/AppStore-Companions-Info.plist",
+                                    "Configuration/AppStore-Companions.entitlements"),
+        }[edition]
+        app = self.folder / edition / "Notchako.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        (app / "Contents/Resources").mkdir()
+        shutil.copy(ROOT / info, app / "Contents/Info.plist")
+        shutil.copy(ROOT / privacy, app / "Contents/Resources/PrivacyInfo.xcprivacy")
+        main = self.folder / f"{edition}.c"
+        main.write_text(source)
+        subprocess.run(["xcrun", "clang", "-mmacosx-version-min=15.0", "-o", str(app / "Contents/MacOS/Notchako"),
+                        f"-Wl,-sectcreate,__TEXT,__info_plist,{ROOT / info}", str(main)], check=True)
+        signed = self.folder / f"{edition}.entitlements"
+        values = plistlib.loads((ROOT / entitlements).read_bytes())
+        if groups is not None:
+            values["com.apple.security.application-groups"] = groups
+        signed.write_bytes(plistlib.dumps(values))
+        subprocess.run(["codesign", "--force", "--options", "runtime", "--entitlements", str(signed),
+                        "--sign", "-", str(app)], check=True, capture_output=True)
+        return app
+
+    def verify(self, edition, app):
+        return run_script("verify-distribution.sh", edition, str(app))
+
+    def test_companions_build_with_its_own_manifest_passes(self):
+        result = self.verify("appstore-companions", self.make_app("appstore-companions", COMPANIONS_PRIVACY))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_companions_build_with_the_shipped_manifest_is_refused(self):
+        result = self.verify("appstore-companions", self.make_app("appstore-companions", SHIPPED_PRIVACY))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Privacy manifest", result.stderr)
+
+    def test_companions_build_with_a_wrong_app_group_is_refused(self):
+        for groups in [["ABCDE12345.dev.fnsh.other"], ["ABCDE12345.dev.fnsh.notchako", "ZYXWV98765.dev.fnsh.notchako"],
+                       ["group.dev.fnsh.notchako"]]:
+            with self.subTest(groups=groups):
+                app = self.make_app("appstore-companions", COMPANIONS_PRIVACY, groups=groups)
+                result = self.verify("appstore-companions", app)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("Wrong application group", result.stderr)
+                shutil.rmtree(app.parent)
+
+    def test_undeclared_required_reason_api_is_refused(self):
+        uses_disk_space = "#include <sys/mount.h>\nint main(void) { struct statfs s; return statfs(\"/\", &s); }"
+        result = self.verify("appstore", self.make_app("appstore", SHIPPED_PRIVACY, source=uses_disk_space))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("NSPrivacyAccessedAPICategoryDiskSpace", result.stderr)
+
+    def test_shipped_manifest_covers_a_stand_in_shipped_app(self):
+        result = self.verify("appstore", self.make_app("appstore", SHIPPED_PRIVACY))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class PrivacyManifestTests(unittest.TestCase):
+    def categories(self, path):
+        manifest = plist(path)
+        return {entry["NSPrivacyAccessedAPIType"]: entry["NSPrivacyAccessedAPITypeReasons"]
+                for entry in manifest["NSPrivacyAccessedAPITypes"]}
+
+    def test_companions_manifest_keeps_everything_the_shipped_one_declares(self):
+        shipped, companions = plist(SHIPPED_PRIVACY), plist(COMPANIONS_PRIVACY)
+        for key in ["NSPrivacyTracking", "NSPrivacyTrackingDomains", "NSPrivacyCollectedDataTypes"]:
+            self.assertEqual(companions[key], shipped[key], key)
+        mine = self.categories(COMPANIONS_PRIVACY)
+        for category, reasons in self.categories(SHIPPED_PRIVACY).items():
+            self.assertTrue(set(reasons) <= set(mine.get(category, [])), category)
+
+    def test_companions_manifest_declares_file_dates_in_the_app_group_container(self):
+        self.assertIn("C617.1", self.categories(COMPANIONS_PRIVACY)["NSPrivacyAccessedAPICategoryFileTimestamp"])
+
+    def test_manifests_parse_with_plutil(self):
+        for path in [SHIPPED_PRIVACY, COMPANIONS_PRIVACY]:
+            with self.subTest(path=path):
+                result = subprocess.run(["plutil", "-lint", str(ROOT / path)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 class XcodeTests(unittest.TestCase):
