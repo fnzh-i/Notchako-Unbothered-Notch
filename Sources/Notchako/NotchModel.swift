@@ -24,7 +24,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         switch self {
         case .general: 386
         case .sounds: 276
-        case .notch, .alerts: 292
+        case .notch: 292
+        case .alerts: 380
         case .music: 272
         case .about: 400
         #if EXTENSION_HOST
@@ -100,6 +101,10 @@ final class NotchModel {
     var peekKind: PeekKind = .charging
     var notchSize = CGSize(width: 185, height: 32)
     var battery: BatteryInfo?
+    var displaySleeping = false
+    @ObservationIgnored private var milestones = ChargingMilestones()
+    @ObservationIgnored private var completionDelivered = false
+    @ObservationIgnored private var deferredBatteryPeek: (PeekKind, Date)?
 
     /// The home page shows the music player instead of the clock.
     private(set) var showsPlayer = false
@@ -182,7 +187,8 @@ final class NotchModel {
                 return CGSize(width: width, height: notchSize.height + NotchWhoActivityView.contentHeight)
             }
             #endif
-            return CGSize(width: notchSize.width + 160, height: notchSize.height)
+            return CGSize(width: min(Self.maxWidth, notchSize.width + 160),
+                          height: notchSize.height + (prefs.dynamicCharging && prefs.expandedCharging ? 66 : 0))
         case .expanded:
             let width = max(notchSize.width + 300, prefs.expandedWidth)   // room for the top-strip controls
             switch page {
@@ -306,7 +312,8 @@ final class NotchModel {
     /// Applies a change with a spring AND kicks off the liquid wobble.
     private func morph(_ animation: Animation, _ change: () -> Void) {
         let old = size
-        withAnimation(animation) { change() }
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        withAnimation(reduceMotion ? nil : animation) { change() }
         let new = size
         let dh = new.height - old.height
         let dw = new.width - old.width
@@ -466,22 +473,75 @@ final class NotchModel {
 
     // MARK: Notifications (live activities)
 
-    private var isPeeking: Bool { (peekUntil ?? .distantPast) > Date() }
+    private var isPeeking: Bool {
+        (peekUntil ?? .distantPast) > Date() ||
+        (peekKind == .charging && prefs.dynamicCharging && prefs.keepBatteryWhileCharging && battery?.state == .charging)
+    }
 
     func updateBattery(_ info: BatteryInfo, plugChanged: Bool) {
         let previous = battery
+        guard previous != info else { return }
         battery = info
-        guard let previous else { return }           // first reading at launch: no alerts
+        let milestone = milestones.update(previous: previous, current: info)
+        if info.availability == .available && !info.isPluggedIn { completionDelivered = false }
+        if info.availability != .available { dismissBatteryPeek(); return }
+        guard let previous, previous.availability == .available, info.availability == .available else {
+            if info.state == .fullyCharged { completionDelivered = true }
+            if prefs.dynamicCharging && prefs.keepBatteryWhileCharging && info.state == .charging { showPeek(.charging) }
+            return
+        }
+        if !info.isPluggedIn && previous.isPluggedIn {
+            dismissBatteryPeek()
+        }
+        let completed = info.state == .fullyCharged && previous.state != .fullyCharged && !completionDelivered
+        if info.state == .fullyCharged { completionDelivered = true }
+        if previous.state == .charging && info.state != .charging && !(completed && prefs.fullChargeAlert) && peekUntil == .distantFuture {
+            finishBatteryPresentation()
+        }
         let threshold = prefs.lowBatteryThreshold
-        if plugChanged && info.isPluggedIn && prefs.chargingAlert {
-            showPeek(.charging)
+        if completed && prefs.fullChargeAlert {
+            showPeek(.fullyCharged)
         } else if prefs.lowBatteryAlert, !info.isPluggedIn,
                   info.percent <= threshold, previous.percent > threshold {
             showPeek(.lowBattery)
-        } else if prefs.fullChargeAlert, info.isPluggedIn,
-                  info.percent == 100, previous.percent < 100 {
-            showPeek(.fullyCharged)
+        } else if plugChanged && info.isPluggedIn && prefs.chargingAlert {
+            showPeek(.charging)
+        } else if milestone != nil && prefs.dynamicCharging && prefs.chargingMilestones {
+            showPeek(.charging)
         }
+    }
+
+    private var batteryOwnsPeek: Bool {
+        #if NOTCHWHO_EXTENSION
+        if case .notchWho = peekKind { return false }
+        #endif
+        return true
+    }
+
+    private func dismissBatteryPeek() {
+        guard batteryOwnsPeek else { return }
+        peekWork?.cancel()
+        peekUntil = nil
+        if state == .peek { morph(closeAnimation) { state = .collapsed } }
+    }
+
+    func finishBatteryPresentation() {
+        guard batteryOwnsPeek else { return }
+        // A retained battery peek is released by disconnection or a preference change.
+        if peekKind == .charging && prefs.dynamicCharging && prefs.keepBatteryWhileCharging && battery?.state == .charging {
+            peekUntil = .distantFuture
+            return
+        }
+        dismissBatteryPeek()
+    }
+
+    func chargingPreferencesChanged() {
+        if prefs.dynamicCharging && prefs.keepBatteryWhileCharging && battery?.state == .charging && state == .collapsed {
+            showPeek(.charging)
+            return
+        }
+        guard batteryOwnsPeek, state == .peek else { return }
+        if !prefs.dynamicCharging || !prefs.keepBatteryWhileCharging { finishBatteryPresentation() }
     }
 
     // MARK: Music
@@ -540,7 +600,10 @@ final class NotchModel {
         #if NOTCHWHO_EXTENSION
         // A live NotchWho session owns the peek; battery alerts wait their turn.
         if case .notchWho = peekKind, isPeeking {
-            if case .notchWho = kind {} else { return }
+            if case .notchWho = kind {} else {
+                deferredBatteryPeek = (kind, Date())
+                return
+            }
         }
         if state == .peek { morph(peekAnimation) { peekKind = kind } }
         else { peekKind = kind }
@@ -553,7 +616,7 @@ final class NotchModel {
         peekWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.state == .peek else { return }
-            self.morph(self.closeAnimation) { self.state = .collapsed }
+            self.finishBatteryPresentation()
         }
         peekWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
@@ -623,6 +686,14 @@ extension NotchModel {
         guard case .notchWho = peekKind else { return }
         peekUntil = nil
         if state == .peek { morph(Self.notchWhoContract) { state = .collapsed } }
+        if let (kind, date) = deferredBatteryPeek {
+            deferredBatteryPeek = nil
+            if Date().timeIntervalSince(date) < 15, battery?.availability == .available,
+               kind == .lowBattery ? battery?.isPluggedIn == false : battery?.isPluggedIn == true {
+                peekKind = kind
+                showPeek(kind)
+            }
+        }
     }
 }
 #endif

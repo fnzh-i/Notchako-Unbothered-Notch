@@ -1,0 +1,229 @@
+{
+  "date": "2026-12-14",
+  "machine": "MacBook Air M4, 16 GiB RAM",
+  "configuration": "App Store debug; 4-second warmup, 12 one-second ps samples per mode",
+  "baseline": {
+    "cpu_mean_percent": 0.008333333333333333,
+    "rss_mean_mib": 67.8125,
+    "samples": [
+      [
+        "0.0",
+        "69488",
+        "0:00.18"
+      ],
+      [
+        "0.0",
+        "69488",
+        "0:00.18"
+      ],
+      [
+        "0.0",
+        "69488",
+        "0:00.18"
+      ],
+      [
+        "0.0",
+        "69440",
+        "0:00.18"
+      ],
+      [
+        "0.1",
+        "69440",
+        "0:00.18"
+      ],
+      [
+        "0.0",
+        "69440",
+        "0:00.18"
+      ],
+      [
+        "0.0",
+        "69440",
+        "0:00.18"
+      ],
+      [
+        "0.0",
+        "69440",
+        "0:00.18"
+      ],
+      [
+        "0.0",
+        "69440",
+        "0:00.18"
+      ],
+      [
+        "0.0",
+        "69392",
+        "0:00.18"
+      ],
+      [
+        "0.0",
+        "69392",
+        "0:00.18"
+      ],
+      [
+        "0.0",
+        "69392",
+        "0:00.18"
+      ]
+    ]
+  },
+  "after": {
+    "idle": {
+      "cpu_mean": 0.0,
+      "rss_mean_kib": 65277.333333333336,
+      "samples": [
+        [
+          "0.0",
+          "70960",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "69680",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "69680",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "69584",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "67392",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "67104",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "67104",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "67104",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "58656",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "58656",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "58704",
+          "0:00.10"
+        ],
+        [
+          "0.0",
+          "58704",
+          "0:00.10"
+        ]
+      ]
+    },
+    "visible_charging": {
+      "cpu_mean": 2.4166666666666665,
+      "rss_mean_kib": 82517.33333333333,
+      "samples": [
+        [
+          "1.3",
+          "88640",
+          "0:00.24"
+        ],
+        [
+          "4.6",
+          "88704",
+          "0:00.28"
+        ],
+        [
+          "5.0",
+          "88528",
+          "0:00.33"
+        ],
+        [
+          "5.5",
+          "88528",
+          "0:00.39"
+        ],
+        [
+          "2.8",
+          "88560",
+          "0:00.43"
+        ],
+        [
+          "0.9",
+          "88560",
+          "0:00.44"
+        ],
+        [
+          "1.2",
+          "76464",
+          "0:00.45"
+        ],
+        [
+          "1.7",
+          "76464",
+          "0:00.48"
+        ],
+        [
+          "0.8",
+          "76464",
+          "0:00.49"
+        ],
+        [
+          "1.0",
+          "76432",
+          "0:00.50"
+        ],
+        [
+          "3.2",
+          "76432",
+          "0:00.54"
+        ],
+        [
+          "1.0",
+          "76432",
+          "0:00.55"
+        ]
+      ]
+    }
+  },
+  "gpu": {
+    "before": {
+      "interval_count": 186,
+      "summed_interval_ms": 16.466374,
+      "intervals_after_2s": 186
+    },
+    "after": {
+      "interval_count": 0,
+      "summed_interval_ms": 0.0,
+      "intervals_after_2s": 0
+    },
+    "active": {
+      "interval_count": 0,
+      "summed_interval_ms": 0.0,
+      "intervals_after_2s": 0
+    }
+  },
+  "limits": [
+    "Short samples; existing applications and system activity were not controlled.",
+    "RSS is subject to compression and reclaim; no memory improvement established.",
+    "Metal intervals describe application-attributed work, not complete WindowServer/compositor GPU usage. Active SwiftUI charging also recorded zero application-attributed intervals; this is not zero GPU cost.",
+    "Power Profiler explicitly does not support macOS; joules, watts, and Energy Impact remain unmeasured.",
+    "No physical charger, battery-limit, multi-display, multi-hour uptime, or real accessibility-setting validation performed."
+  ]
+}

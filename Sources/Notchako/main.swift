@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         battery.onChange = { [weak model] info, changedPlug in
             model?.updateBattery(info, plugChanged: changedPlug)
         }
+        battery.onDisplaySleep = { [weak model] sleeping in model?.displaySleeping = sleeping }
         battery.start()
         model.startMusic()
         AirDrop.cleanUp()
@@ -66,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if NOTCHWHO_EXTENSION
         model.extensions.notchWho.cancel()
         #endif
+        battery.stop()
         model.camera.stop()
         model.nowPlaying.stop()
         model.audioLevels.setActive(false)

@@ -36,6 +36,9 @@ struct NotchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
         .fluidMotion(.notch)
+        .transaction { transaction in
+            if reduceMotion { transaction.animation = nil; transaction.disablesAnimations = true }
+        }
     }
 
     private func shape(_ size: CGSize, _ wobble: LiquidWobble) -> LiquidNotch {
@@ -87,14 +90,16 @@ struct NotchView: View {
                     .transition(.notchContent)
             } else {
                 PeekView(kind: model.peekKind, battery: model.battery,
-                         notchWidth: model.notchSize.width, totalWidth: model.size.width)
-                    .frame(height: model.notchSize.height)
+                         notchWidth: model.notchSize.width, totalWidth: model.size.width,
+                         prefs: model.prefs, visible: !model.displaySleeping, hardwareHeight: model.notchSize.height)
+                    .frame(height: model.size.height)
                     .transition(.notchContent)
             }
             #else
             PeekView(kind: model.peekKind, battery: model.battery,
-                     notchWidth: model.notchSize.width, totalWidth: model.size.width)
-                .frame(height: model.notchSize.height)
+                     notchWidth: model.notchSize.width, totalWidth: model.size.width,
+                         prefs: model.prefs, visible: !model.displaySleeping, hardwareHeight: model.notchSize.height)
+                .frame(height: model.size.height)
                 .transition(.notchContent)
             #endif
         case .expanded:
@@ -134,6 +139,9 @@ private struct PeekView: View {
     let battery: BatteryInfo?
     let notchWidth: CGFloat
     let totalWidth: CGFloat
+    let prefs: Preferences
+    let visible: Bool
+    var hardwareHeight: CGFloat = 32
 
     var body: some View {
         Group {
@@ -147,12 +155,28 @@ private struct PeekView: View {
         .padding(.horizontal, 14)
     }
 
-    private var batteryContent: some View {
-        HStack {
-            Image(systemName: symbol).foregroundStyle(color)
-            Spacer()
-            RollingCounter(value: battery.map { Double($0.percent) }, suffix: "%")
-                .foregroundStyle(color)
+    @ViewBuilder private var batteryContent: some View {
+        if prefs.dynamicCharging, let battery {
+            if prefs.expandedCharging {
+                VStack(spacing: 0) {
+                    Color.clear.frame(height: hardwareHeight)
+                    ChargingPresentation(info: battery, prefs: prefs, expanded: true, visible: visible)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                HStack {
+                    DynamicBatteryView(info: battery, prefs: prefs, visible: visible)
+                        .frame(width: max(0, (totalWidth - notchWidth) / 2 - 14))
+                    Spacer(minLength: notchWidth)
+                    BatteryPercentage(info: battery, animated: prefs.rollingBatteryPercentage && visible)
+                }
+            }
+        } else {
+            HStack {
+                Image(systemName: symbol).foregroundStyle(color)
+                Spacer(minLength: notchWidth)
+                Text(battery?.reportedPercent.map { "\($0)%" } ?? "—").monospacedDigit()
+            }
         }
     }
 
@@ -236,7 +260,7 @@ private struct TopStrip: View {
                     page == .settings ? model.closeSettings() : model.openSettings()
                 }
                 if let b = model.battery {
-                    BatteryBadge(info: b).padding(.leading, 6)
+                    BatteryBadge(info: b, prefs: model.prefs, visible: !model.displaySleeping).padding(.leading, 6)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -501,21 +525,13 @@ struct NotchButton<Icon: View>: View {
 
 private struct BatteryBadge: View {
     let info: BatteryInfo
+    let prefs: Preferences
+    let visible: Bool
     var body: some View {
-        HStack(spacing: 6) {
-            RollingCounter(value: Double(info.percent), suffix: "%")
-            Image(systemName: info.isCharging ? "battery.100percent.bolt" : symbol)
-                .foregroundStyle(info.isCharging ? .green : (info.percent <= 20 ? .red : .white))
-        }
-        .font(.system(size: 13, weight: .semibold))
-    }
-    private var symbol: String {
-        switch info.percent {
-        case ..<13: "battery.0percent"
-        case ..<38: "battery.25percent"
-        case ..<63: "battery.50percent"
-        case ..<88: "battery.75percent"
-        default: "battery.100percent"
+        HStack(spacing: 5) {
+            DynamicBatteryView(info: info, prefs: prefs, visible: visible && prefs.dynamicCharging)
+            BatteryPercentage(info: info, animated: prefs.dynamicCharging && prefs.rollingBatteryPercentage && visible)
+                .font(.system(size: 11, weight: .semibold))
         }
     }
 }

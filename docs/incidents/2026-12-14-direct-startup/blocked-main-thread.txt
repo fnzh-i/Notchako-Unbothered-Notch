@@ -1,0 +1,83 @@
+Analysis of sampling Notchako (pid 32260) every 1 millisecond
+Process:         Notchako [32260]
+Path:            /Applications/Notchako Direct.app/Contents/MacOS/Notchako
+Load Address:    0x102350000
+Identifier:      Notchako
+Version:         1.0.0 (0)
+Code Type:       ARM64
+Platform:        macOS
+Parent Process:  launchd [1]
+Target Type:     live task
+
+Date/Time:       2026-12-14 03:34:03.250 +0800
+Launch Time:     2026-12-14 03:30:30.954 +0800
+OS Version:      macOS 27.2.1 (26B131)
+Report Version:  7
+Analysis Tool:   /usr/bin/sample
+
+Physical footprint:         16.2M
+Physical footprint (peak):  16.5M
+Idle exit:                  untracked
+----
+
+Call graph:
+    868 Thread_16269110   DispatchQueue_1: com.apple.main-thread  (serial)
+    + 868 start  (in dyld) + 6652  [0x18f3f8d7c]
+    +   868 main  (in Notchako) + 72  [0x102351ff0]
+    +     868 ???  (in Notchako)  load address 0x102350000 + 0x20f8  [0x1023520f8]
+    +       868 ???  (in Notchako)  load address 0x102350000 + 0x2064  [0x102352064]
+    +         868 -[NSApplication run]  (in AppKit) + 396  [0x19932e920]
+    +           868 -[NSApplication(NSEventRouting) nextEventMatchingMask:untilDate:inMode:dequeue:]  (in AppKit) + 344  [0x199ad20e8]
+    +             868 -[NSApplication(NSEventRouting) _nextEventMatchingEventMask:untilDate:inMode:dequeue:]  (in AppKit) + 832  [0x199ad25f8]
+    +               868 _DPSNextEvent  (in AppKit) + 1268  [0x19933b850]
+    +                 868 AEProcessAppleEvent  (in HIToolbox) + 68  [0x19dda34a4]
+    +                   868 aeProcessAppleEvent  (in AE) + 484  [0x19d360a0c]
+    +                     868 ???  (in AE)  load address 0x19d35c000 + 0xafd8  [0x19d366fd8]
+    +                       868 ???  (in AE)  load address 0x19d35c000 + 0xb578  [0x19d367578]
+    +                         868 _NSAppleEventManagerGenericHandler  (in Foundation) + 80  [0x18fb33ff4]
+    +                           868 -[NSAppleEventManager dispatchRawAppleEvent:withRawReply:handlerRefCon:]  (in Foundation) + 316  [0x18fb341fc]
+    +                             868 -[NSApplication(NSAppleEventHandling) _handleCoreEvent:withReplyEvent:]  (in AppKit) + 488  [0x199341bf4]
+    +                               868 -[NSApplication(NSAppleEventHandling) _handleAEOpenEvent:]  (in AppKit) + 488  [0x199341fe0]
+    +                                 868 -[NSApplication _sendFinishLaunchingNotification]  (in AppKit) + 176  [0x199343908]
+    +                                   868 -[NSApplication _postDidFinishNotification]  (in AppKit) + 312  [0x199343b74]
+    +                                     868 -[NSNotificationCenter postNotificationName:object:userInfo:]  (in Foundation) + 88  [0x18fb0b37c]
+    +                                       868 _CFXNotificationPost  (in CoreFoundation) + 688  [0x19365235c]
+    +                                         868 _CFXRegistrationPost  (in CoreFoundation) + 440  [0x1937151cc]
+    +                                           868 ___CFXRegistrationPost_block_invoke  (in CoreFoundation) + 92  [0x193715288]
+    +                                             868 __CFNOTIFICATIONCENTER_IS_CALLING_OUT_TO_AN_OBSERVER__  (in CoreFoundation) + 148  [0x19368617c]
+    +                                               868 ???  (in Notchako)  load address 0x102350000 + 0x2da4  [0x102352da4]
+    +                                                 868 ???  (in Notchako)  load address 0x102350000 + 0x24a4  [0x1023524a4]
+    +                                                   868 ???  (in Notchako)  load address 0x102350000 + 0x4ee7c  [0x10239ee7c]
+    +                                                     868 ???  (in Notchako)  load address 0x102350000 + 0x65168  [0x1023b5168]
+    +                                                       868 ???  (in Notchako)  load address 0x102350000 + 0x2a158  [0x10237a158]
+    +                                                         868 ???  (in Notchako)  load address 0x102350000 + 0x69f18  [0x1023b9f18]
+    +                                                           868 ???  (in Notchako)  load address 0x102350000 + 0x6a2b4  [0x1023ba2b4]
+    +                                                             868 ???  (in Notchako)  load address 0x102350000 + 0x6b8c8  [0x1023bb8c8]
+    +                                                               868 ???  (in Notchako)  load address 0x102350000 + 0x6c6a8  [0x1023bc6a8]
+    +                                                                 868 AEDeterminePermissionToAutomateTarget  (in AE) + 1436  [0x19d39710c]
+    +                                                                   868 _dispatch_semaphore_wait_slow  (in libdispatch.dylib) + 132  [0x19444eb28]
+    +                                                                     868 _dispatch_sema4_wait  (in libdispatch.dylib) + 28  [0x19444e49c]
+    +                                                                       868 semaphore_wait_trap  (in libsystem_kernel.dylib) + 8  [0x18f487b9c]
+    868 Thread_16269166: com.apple.NSEventThread
+    + 868 thread_start  (in libsystem_pthread.dylib) + 8  [0x18f4c7cd0]
+    +   868 _pthread_start  (in libsystem_pthread.dylib) + 136  [0x18f4ccce4]
+    +     868 _NSEventThread  (in AppKit) + 152  [0x19945f554]
+    +       868 _CFRunLoopRunSpecificWithOptions  (in CoreFoundation) + 536  [0x19376ac10]
+    +         868 __CFRunLoopRun  (in CoreFoundation) + 1172  [0x193690310]
+    +           868 __CFRunLoopServiceMachPort  (in CoreFoundation) + 160  [0x193691ac8]
+    +             868 mach_msg  (in libsystem_kernel.dylib) + 24  [0x18f487fac]
+    +               868 mach_msg_overwrite  (in libsystem_kernel.dylib) + 480  [0x18f490a28]
+    +                 868 mach_msg2_internal  (in libsystem_kernel.dylib) + 76  [0x18f49a8e0]
+    +                   868 mach_msg2_trap  (in libsystem_kernel.dylib) + 8  [0x18f487c20]
+    868 Thread_16276942
+      868 start_wqthread  (in libsystem_pthread.dylib) + 8  [0x18f4c7cc4]
+        868 _pthread_wqthread  (in libsystem_pthread.dylib) + 368  [0x18f4c8fcc]
+          868 __workq_kernreturn  (in libsystem_kernel.dylib) + 8  [0x18f4899ec]
+
+Total number in stack (recursive counted multiple, when >=5):
+
+Sort by top of stack, same collapsed (when >= 5):
+        __workq_kernreturn  (in libsystem_kernel.dylib)        868
+        mach_msg2_trap  (in libsystem_kernel.dylib)        868
+        semaphore_wait_trap  (in libsystem_kernel.dylib)        868
+

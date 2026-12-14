@@ -31,7 +31,7 @@ final class FirstClickHostingView<V: View>: NSHostingView<V> {
 @MainActor
 final class NotchPanelController {
     #if DIRECT_DISTRIBUTION
-    func hideForEditionHandoff() { panel.orderOut(nil) }
+    func hideForEditionHandoff() { model.displaySleeping = true; panel.orderOut(nil) }
     #endif
     /// The window never resizes. It's sized for the biggest state once, and
     /// only the SwiftUI shape inside animates. Resizing an NSWindow every
