@@ -7,11 +7,10 @@ import Foundation
 /// Existing editions keep their current locations. Direct never imports them implicitly.
 enum EditionStorage {
     static var preferences: UserDefaults {
-        #if DIRECT_DISTRIBUTION
-        UserDefaults(suiteName: "dev.fnsh.notchako.direct")!
-        #else
+        // The app's bundle identifier already selects its preferences domain.
+        // Opening that same identifier as a suite can return nil at launch.
+        // Direct's distinct bundle identifier keeps its settings separate.
         .standard
-        #endif
     }
 
     static var folderName: String {
