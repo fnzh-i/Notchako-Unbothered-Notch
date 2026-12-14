@@ -1,0 +1,274 @@
+import AppKit
+import IOKit.ps
+import SwiftUI
+import Testing
+@testable import Notchako
+#if NOTCHWHO_EXTENSION
+import NotchWhoContract
+#endif
+
+@MainActor
+@Suite struct ChargingTests {
+    private func preferences() -> Preferences {
+        Preferences(store: UserDefaults(suiteName: "notchako.charging.tests.\(UUID())")!)
+    }
+    private func info(_ percent: Int, _ charging: Bool = true, _ plugged: Bool = true,
+                      charged: Bool = false) -> BatteryInfo {
+        BatteryInfo(percent: percent, isCharging: charging, isPluggedIn: plugged, isCharged: charged)
+    }
+    private func dictionary(_ percent: Int = 45) -> [String: Any] {
+        [kIOPSTypeKey: kIOPSInternalBatteryType, kIOPSCurrentCapacityKey: percent,
+         kIOPSMaxCapacityKey: 100, kIOPSIsChargingKey: true,
+         kIOPSPowerSourceStateKey: kIOPSACPowerValue, kIOPSIsChargedKey: false]
+    }
+    @Test(arguments: 0...100) func exactFillAndDecode(_ percent: Int) {
+        let result = BatteryInfo.decode([dictionary(percent)], lowPowerMode: false)
+        #expect(result.percent == percent)
+        #expect(abs(result.fraction - Double(percent) / 100) < 0.00001)
+        #expect(result.state == .charging)
+        #expect(result.state != .fullyCharged) // even 100% needs system confirmation
+    }
+    @Test func filtersExternalBatteriesAndHandlesMissingData() {
+        var external = dictionary(99)
+        external[kIOPSTypeKey] = "UPS"
+        #expect(BatteryInfo.decode([external, dictionary(45)], lowPowerMode: false).percent == 45)
+        #expect(BatteryInfo.decode([external], lowPowerMode: false).state == .noBattery)
+        #expect(BatteryInfo.decode(nil, lowPowerMode: false).state == .unavailable)
+        var invalid = dictionary()
+        invalid[kIOPSMaxCapacityKey] = 0
+        #expect(BatteryInfo.decode([invalid], lowPowerMode: false).reportedPercent == nil)
+        invalid = dictionary(); invalid.removeValue(forKey: kIOPSCurrentCapacityKey)
+        #expect(BatteryInfo.decode([invalid], lowPowerMode: false).state == .unavailable)
+        invalid = dictionary(); invalid[kIOPSIsPresentKey] = false
+        #expect(BatteryInfo.decode([invalid], lowPowerMode: false).state == .noBattery)
+    }
+    @Test func pausedAndConfirmedFullPreserveActualPercentage() {
+        var d = dictionary(80)
+        d[kIOPSIsChargingKey] = false
+        d[kIOPSTimeToFullChargeKey] = -1
+        var result = BatteryInfo.decode([d], lowPowerMode: true)
+        #expect(result.state == .pluggedIn)
+        #expect(result.timeToFull == nil)
+        #expect(result.lowPowerMode)
+        #expect(!result.status(playful: false).contains("Optimized"))
+        d[kIOPSCurrentCapacityKey] = 97
+        d[kIOPSIsChargedKey] = true
+        result = BatteryInfo.decode([d], lowPowerMode: false)
+        #expect(result.state == .fullyCharged)
+        #expect(result.percent == 97)
+        #expect(result.status(playful: false) == "Fully charged")
+    }
+    @Test func estimateOnlyWhenChargingAndKnown() {
+        var d = dictionary()
+        for minutes in [-1, 0, 42, 125] {
+            d[kIOPSTimeToFullChargeKey] = minutes
+            let result = BatteryInfo.decode([d], lowPowerMode: false)
+            #expect((result.timeToFull != nil) == (minutes > 0))
+        }
+        d[kIOPSPowerSourceStateKey] = kIOPSBatteryPowerValue
+        #expect(BatteryInfo.decode([d], lowPowerMode: false).state == .discharging)
+    }
+    @Test func notificationsAreDeduplicatedAndLifecycleIsRepeatable() {
+        let monitor = BatteryMonitor()
+        var updates = 0, connections = 0
+        monitor.onChange = { _, changed in updates += 1; if changed { connections += 1 } }
+        monitor.accept(info(45, false, false))
+        for _ in 0..<1000 { monitor.accept(info(45, false, false)) }
+        #expect(updates == 1)
+        monitor.accept(info(45))
+        #expect(updates == 2 && connections == 1)
+        monitor.stop()
+        monitor.start(); monitor.start(); monitor.stop(); monitor.stop()
+    }
+    @Test func milestonesDoNotRepeatOnFluctuations() {
+        var tracker = ChargingMilestones()
+        var previous = info(24)
+        #expect(tracker.update(previous: nil, current: previous) == nil)
+        var notifications: [Int] = []
+        for p in [25, 24, 25, 50, 49, 50, 75, 80, 90, 100] {
+            let next = info(p)
+            if let crossed = tracker.update(previous: previous, current: next) { notifications.append(crossed) }
+            previous = next
+        }
+        #expect(notifications == [25, 50, 75, 80, 90, 100])
+        #expect(tracker.delivered == Set([25, 50, 75, 80, 90, 100]))
+        _ = tracker.update(previous: previous, current: info(99, false, false))
+        #expect(tracker.delivered.isEmpty)
+    }
+    @Test func percentageChangesDoNotExpandAgainAndDisconnectRestores() {
+        let m = NotchModel(prefs: preferences())
+        m.updateBattery(info(44, false, false), plugChanged: false)
+        m.updateBattery(info(45), plugChanged: true)
+        #expect(m.state == .peek)
+        let pulse = m.liquidPulse
+        for p in [46, 47, 46, 48] { m.updateBattery(info(p), plugChanged: false) }
+        #expect(m.liquidPulse == pulse)
+        m.updateBattery(info(48, false, false), plugChanged: true)
+        #expect(m.state == .collapsed)
+        #expect(m.battery?.percent == 48)
+    }
+    @Test func completionUsesSystemFlagAndIsOncePerConnection() {
+        let m = NotchModel(prefs: preferences())
+        m.updateBattery(info(99), plugChanged: false)
+        m.updateBattery(info(100), plugChanged: false)
+        #expect(m.state == .collapsed)
+        m.updateBattery(info(97, false, true, charged: true), plugChanged: false)
+        #expect(m.peekKind == .fullyCharged && m.state == .peek)
+        m.finishBatteryPresentation()
+        m.updateBattery(info(96, false), plugChanged: false)
+        m.updateBattery(info(97, false, true, charged: true), plugChanged: false)
+        #expect(m.state == .collapsed)
+    }
+    @Test func retainedChargingEndsOnPauseAndSettingsPreserveOldKeys() {
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        let m = NotchModel(prefs: p)
+        m.updateBattery(info(40, false, false), plugChanged: false)
+        m.updateBattery(info(40), plugChanged: true)
+        m.finishBatteryPresentation()
+        #expect(m.state == .peek)
+        m.updateBattery(info(40, false), plugChanged: false)
+        #expect(m.state == .collapsed)
+        #expect(!p.chargingMilestones && !p.playfulChargingMessages)
+        p.animatedBatteryFill = false
+        p.resetToDefaults()
+        #expect(p.animatedBatteryFill && !p.keepBatteryWhileCharging)
+    }
+    @Test func batteryNeverReplacesExpandedUtility() {
+        let m = NotchModel(prefs: preferences())
+        m.state = .expanded; m.page = .shelf
+        m.updateBattery(info(40, false, false), plugChanged: false)
+        m.updateBattery(info(40), plugChanged: true)
+        #expect(m.state == .expanded && m.page == .shelf)
+    }
+    @Test func longSessionAndRapidChangesRemainBounded() {
+        let m = NotchModel(prefs: preferences())
+        for index in 0..<10000 {
+            m.updateBattery(info(index % 101, index % 3 == 0, index % 2 == 0), plugChanged: true)
+        }
+        #expect(m.battery?.reportedPercent != nil)
+        #expect(m.size.width <= NotchModel.maxWidth)
+    }
+    @Test func paletteEndpointsAndContinuity() {
+        for (p, hex) in BatteryPalette.stops {
+            let c = BatteryPalette.rgb(p)
+            #expect(abs(c.0 - Double((hex >> 16) & 255) / 255) < 0.000001)
+            #expect(abs(c.1 - Double((hex >> 8) & 255) / 255) < 0.000001)
+            #expect(abs(c.2 - Double(hex & 255) / 255) < 0.000001)
+        }
+        for p in 0..<100 {
+            let a = BatteryPalette.rgb(Double(p)), b = BatteryPalette.rgb(Double(p) + 0.01)
+            #expect(abs(a.0 - b.0) + abs(a.1 - b.1) + abs(a.2 - b.2) < 0.01)
+        }
+    }
+    @Test func presentationsRenderAllStatesAndAccessibilityModes() throws {
+        let p = preferences()
+        for state in [info(0, false, false), info(45), info(80, false), info(97, false, true, charged: true),
+                      BatteryInfo.decode(nil, lowPowerMode: false), BatteryInfo.decode([], lowPowerMode: false)] {
+            for expanded in [false, true] {
+                for light in [false, true] {
+                    let renderer = ImageRenderer(content: ChargingPresentation(info: state, prefs: p, expanded: expanded, visible: false)
+                        .preferredColorScheme(light ? .light : .dark).padding().frame(width: 340, height: 80))
+                    #expect(try #require(renderer.cgImage).width == 340)
+                }
+            }
+        }
+    }
+    @Test func notchLayoutsAndPreviewArtifacts() throws {
+        let p = preferences()
+        let m = NotchModel(prefs: p)
+        m.isSnapshot = true
+        m.state = .peek
+        m.battery = info(45)
+        for notch in [CGSize(width: 185, height: 32), CGSize(width: 0, height: 24), CGSize(width: 220, height: 38)] {
+            m.notchSize = notch
+            for expanded in [false, true] {
+                p.expandedCharging = expanded
+                #expect(m.size.height == notch.height + (expanded ? 66 : 0))
+                let renderer = ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 180))
+                #expect(renderer.cgImage != nil)
+            }
+        }
+        guard let output = ProcessInfo.processInfo.environment["NOTCHAKO_BATTERY_SNAPSHOTS"] else { return }
+        let dir = URL(fileURLWithPath: output)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for (name, state) in [("charging-45", info(45)), ("paused-80", info(80, false)),
+                              ("full-97", info(97, false, true, charged: true)), ("low-10", info(10, false, false))] {
+            let renderer = ImageRenderer(content: ChargingPresentation(info: state, prefs: p, expanded: true, visible: false)
+                .foregroundStyle(.white).padding(24).frame(width: 360, height: 100).background(.black))
+            renderer.scale = 2
+            let cg = try #require(renderer.cgImage)
+            let data = try #require(NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]))
+            try data.write(to: dir.appendingPathComponent(name + ".png"))
+        }
+    }
+
+    @Test func sleepWakeAndScreenSleepSuspendAndResumePresentation() {
+        let monitor = BatteryMonitor()
+        var sleeping = false
+        monitor.onDisplaySleep = { sleeping = $0 }
+        monitor.start()
+        let center = NSWorkspace.shared.notificationCenter
+        center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        #expect(sleeping)
+        center.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+        #expect(!sleeping)
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        #expect(sleeping)
+        center.post(name: NSWorkspace.didWakeNotification, object: nil)
+        #expect(!sleeping)
+        monitor.stop()
+        center.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+        #expect(!sleeping)
+    }
+    @Test func unavailableOrDisabledCompletionReleasesRetainedPeek() {
+        for unavailable in [true, false] {
+            let p = preferences()
+            p.keepBatteryWhileCharging = true
+            p.fullChargeAlert = false
+            let m = NotchModel(prefs: p)
+            m.updateBattery(info(90), plugChanged: false)
+            m.finishBatteryPresentation()
+            #expect(m.state == .peek)
+            m.updateBattery(unavailable ? BatteryInfo.decode(nil, lowPowerMode: false) : info(97, false, true, charged: true),
+                            plugChanged: false)
+            #expect(m.state == .collapsed)
+        }
+    }
+    @Test func chargingOptionsPersistAndResetWithoutLosingExistingValues() {
+        let name = "notchako.charging.preferences.\(UUID())"
+        let store = UserDefaults(suiteName: name)!
+        defer { store.removePersistentDomain(forName: name) }
+        let p = Preferences(store: store)
+        p.lowBatteryThreshold = 15
+        p.peekDuration = 4
+        p.animatedBatteryFill = false; p.dynamicBatteryColors = false
+        p.chargingMilestones = true; p.expandedCharging = true
+        p.keepBatteryWhileCharging = true; p.playfulChargingMessages = true
+        let restored = Preferences(store: store)
+        #expect(restored.chargingMilestones && restored.expandedCharging && restored.keepBatteryWhileCharging)
+        #expect(!restored.animatedBatteryFill && !restored.dynamicBatteryColors && restored.playfulChargingMessages)
+        #expect(restored.lowBatteryThreshold == 15 && restored.peekDuration == 4)
+        restored.resetToDefaults()
+        let reset = Preferences(store: store)
+        #expect(!reset.chargingMilestones && !reset.expandedCharging && !reset.keepBatteryWhileCharging)
+        #expect(reset.dynamicBatteryColors && reset.animatedBatteryFill)
+    }
+
+    #if NOTCHWHO_EXTENSION
+    @Test func importantBatteryEventWaitsForNotchWhoAndStaleConnectionIsDropped() {
+        for disconnect in [false, true] {
+            let m = makeTestModel(extensions: makeTestHost().0)
+            m.updateBattery(info(96), plugChanged: false)
+            m.notchWhoPhaseChanged(.searching)
+            m.updateBattery(info(97, false, true, charged: true), plugChanged: false)
+            #expect(m.peekKind == .notchWho(.searching))
+            if disconnect { m.updateBattery(info(97, false, false), plugChanged: true) }
+            m.notchWhoPhaseChanged(.idle)
+            if disconnect { #expect(m.state == .collapsed) }
+            else { #expect(m.peekKind == .fullyCharged && m.state == .peek) }
+        }
+    }
+    #endif
+
+}

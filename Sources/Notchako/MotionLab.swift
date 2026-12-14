@@ -11,6 +11,7 @@ import FluidMotion
 enum DevTools {
     static func runIfRequested() -> Bool {
         let args = CommandLine.arguments
+        if args.contains("--charging-lab") { ChargingLab.open(); return true }
         if args.contains("--motion-lab") { openLab(); return true }
         if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
             snapshot(to: URL(fileURLWithPath: args[i + 1]))

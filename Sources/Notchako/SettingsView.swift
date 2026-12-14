@@ -258,32 +258,65 @@ private struct SoundsPane: View {
 
 private struct AlertsPane: View {
     let model: NotchModel
+    @State private var previewVisible = false
+    @State private var previewPercent = 45.0
+    @State private var previewState = BatteryInfo.State.charging
 
+    private var previewInfo: BatteryInfo {
+        BatteryInfo(percent: Int(previewPercent), isCharging: previewState == .charging,
+                    isPluggedIn: previewState != .discharging,
+                    isCharged: previewState == .fullyCharged,
+                    minutesToFull: previewState == .charging ? 42 : nil)
+    }
     var body: some View {
         @Bindable var prefs = model.prefs
-        VStack(alignment: .leading, spacing: 10) {
-            Card {
-                Row("Charger connected") { LiquidToggle(isOn: $prefs.chargingAlert) }
-                Row("Fully charged") { LiquidToggle(isOn: $prefs.fullChargeAlert) }
-                Row("Low battery") { LiquidToggle(isOn: $prefs.lowBatteryAlert) }
-                Row("Warn at") {
-                    LiquidStepper(value: $prefs.lowBatteryThreshold, range: 5...50, step: 5, suffix: "%")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 10) {
+                Card {
+                    Row("Dynamic Charging") { LiquidToggle(isOn: $prefs.dynamicCharging) }
+                    Row("Charger connected") { LiquidToggle(isOn: $prefs.chargingAlert) }
+                    Row("Full Battery Notification") { LiquidToggle(isOn: $prefs.fullChargeAlert) }
+                    Row("Low battery") { LiquidToggle(isOn: $prefs.lowBatteryAlert) }
+                    Row("Warn at") { LiquidStepper(value: $prefs.lowBatteryThreshold, range: 5...50, step: 5, suffix: "%") }
+                    Row("Charging Presentation Duration", detail: seconds(prefs.peekDuration, decimals: 1)) {
+                        LiquidSlider(value: $prefs.peekDuration, range: 1...10)
+                    }
                 }
-                .opacity(prefs.lowBatteryAlert ? 1 : 0.4)
-                .disabled(!prefs.lowBatteryAlert)
-                Row("Show for", detail: seconds(prefs.peekDuration, decimals: 1)) {
-                    LiquidSlider(value: $prefs.peekDuration, range: 1...6)
+                Card {
+                    Row("Animated Battery Fill") { LiquidToggle(isOn: $prefs.animatedBatteryFill) }
+                    Row("Dynamic Battery Colors") { LiquidToggle(isOn: $prefs.dynamicBatteryColors) }
+                    Row("Rolling Percentage Animation") { LiquidToggle(isOn: $prefs.rollingBatteryPercentage) }
+                    Row("Charging Energy Effect") { LiquidToggle(isOn: $prefs.chargingEnergyEffect) }
+                    Row("Show Estimated Time Until Full") { LiquidToggle(isOn: $prefs.showTimeToFull) }
+                    Row("Charging Milestone Notifications") { LiquidToggle(isOn: $prefs.chargingMilestones) }
+                    Row("Playful Charging Messages") { LiquidToggle(isOn: $prefs.playfulChargingMessages) }
+                    Row("Expanded Presentation") { LiquidToggle(isOn: $prefs.expandedCharging) }
+                    Row("Keep Battery Visible While Charging") { LiquidToggle(isOn: $prefs.keepBatteryWhileCharging) }
+                }
+                Card {
+                    Text("Battery preview · Simulated").font(.system(size: 12, weight: .semibold))
+                    ChargingPresentation(info: previewInfo, prefs: prefs, expanded: prefs.expandedCharging,
+                                         visible: previewVisible && !model.displaySleeping)
+                        .frame(maxWidth: .infinity).padding(.vertical, 10)
+                        .onScrollVisibilityChange { previewVisible = $0 }
+                    Row("Percentage", detail: "\(Int(previewPercent))%") {
+                        LiquidSlider(value: $previewPercent, range: 0...100)
+                    }
+                    Picker("State", selection: $previewState) {
+                        Text("On battery").tag(BatteryInfo.State.discharging)
+                        Text("Charging").tag(BatteryInfo.State.charging)
+                        Text("Plugged in").tag(BatteryInfo.State.pluggedIn)
+                        Text("Full").tag(BatteryInfo.State.fullyCharged)
+                    }
+                    .pickerStyle(.segmented)
+                    Text("Preview controls only. Your Mac's battery settings are unchanged.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             }
-            HStack(spacing: 6) {
-                Text("Try it").font(.system(size: 12, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.5))
-                Spacer()
-                PillButton("Charging", symbol: "bolt.fill", tint: .green) { model.tryPeek(.charging) }
-                PillButton("Low", symbol: "battery.25percent", tint: .red) { model.tryPeek(.lowBattery) }
-                PillButton("Full", symbol: "battery.100percent", tint: .green) { model.tryPeek(.fullyCharged) }
-            }
+            .padding(.bottom, 12)
         }
+        .onChange(of: prefs.keepBatteryWhileCharging) { model.chargingPreferencesChanged() }
+        .onChange(of: prefs.dynamicCharging) { model.chargingPreferencesChanged() }
     }
 }
 
