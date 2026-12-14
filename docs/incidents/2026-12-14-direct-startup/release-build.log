@@ -1,0 +1,28 @@
+Building for production...
+[1 / 4]
+[2 / 5] Notchako-product
+/Users/fnzh/Documents/Codes/Notchako/Sources/Notchako/NowPlayingScripted.swift:268:46: warning: 'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope [#ImplicitStrongCapture]
+264 |         guard let url = track.artworkURL else { return }
+265 |         let id = track.trackID
+266 |         URLSession.shared.dataTask(with: url) { data, _, _ in
+    |                                               |- note: 'self' implicitly strongly captured here
+    |                                               `- note: add 'self' as a capture list item to silence
+267 |             guard let data else { return }
+268 |             DispatchQueue.main.async { [weak self] in
+    |                                              |- warning: 'weak' ownership of capture 'self' differs from implicitly-captured strong reference in outer scope [#ImplicitStrongCapture]
+    |                                              `- note: explicitly assign the capture list item to silence
+269 |                 guard let self, let shown = self.shown, shown.trackID == id else { return }
+270 |                 self.update?(shown.info, data)
+
+[#ImplicitStrongCapture]: <https://docs.swift.org/compiler/documentation/diagnostics/implicit-strong-capture>
+[3 / 6] Notchako-product
+[5 / 6] Notchako-product
+[6 / 6] Notchako-product
+Build complete! (11.21 sec)
+/var/folders/tp/9xgm46h12bzdktct2x_xrsyw0000gn/T//notchako-direct.vmHrFJ/Notchako Direct.app: replacing existing signature
+Verified direct identity, signature, and distribution isolation checks.
+Verified direct identity, signature, and distribution isolation checks.
+Verified canonical ZIP: /private/tmp/notchako-startup-fixed-build/Direct/Notchako-Direct.zip
+7715764f548145d48d993ebfd9052f4108988d8b76d0796fa9519a5b84d9bca0  /private/tmp/notchako-startup-fixed-build/Direct/Notchako-Direct.zip
+Convenience copy: /private/tmp/notchako-startup-fixed-build/Direct/Notchako Direct.app (sync metadata can invalidate this copy; extract the ZIP outside synced folders).
+Local ad-hoc build only. Developer ID signing and notarization are required before distribution.

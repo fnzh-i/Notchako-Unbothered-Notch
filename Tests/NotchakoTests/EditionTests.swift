@@ -4,6 +4,14 @@ import Testing
 
 @MainActor
 @Suite struct EditionTests {
+    @Test func startupPreferencesUseApplicationDomain() {
+        // A named suite matching the running app's identifier can be nil.
+        // This must remain safe before AppDelegate creates its model.
+        #expect(EditionStorage.preferences === UserDefaults.standard)
+        let preferences = Preferences()
+        #expect(preferences.expandedWidth.isFinite)
+    }
+
     @Test func storageMatchesEdition() {
         #if DIRECT_DISTRIBUTION
         #expect(EditionStorage.folderName == "Notchako Direct")

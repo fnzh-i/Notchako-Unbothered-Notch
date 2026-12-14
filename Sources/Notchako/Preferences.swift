@@ -120,6 +120,18 @@ final class Preferences {
     var fullChargeAlert: Bool { didSet { store.set(fullChargeAlert, forKey: "fullChargeAlert") } }
     var peekDuration: Double { didSet { store.set(peekDuration, forKey: "peekDuration") } }
 
+    // MARK: Charging
+    var dynamicCharging: Bool { didSet { store.set(dynamicCharging, forKey: "dynamicCharging") } }
+    var animatedBatteryFill: Bool { didSet { store.set(animatedBatteryFill, forKey: "animatedBatteryFill") } }
+    var dynamicBatteryColors: Bool { didSet { store.set(dynamicBatteryColors, forKey: "dynamicBatteryColors") } }
+    var rollingBatteryPercentage: Bool { didSet { store.set(rollingBatteryPercentage, forKey: "rollingBatteryPercentage") } }
+    var chargingEnergyEffect: Bool { didSet { store.set(chargingEnergyEffect, forKey: "chargingEnergyEffect") } }
+    var showTimeToFull: Bool { didSet { store.set(showTimeToFull, forKey: "showTimeToFull") } }
+    var chargingMilestones: Bool { didSet { store.set(chargingMilestones, forKey: "chargingMilestones") } }
+    var playfulChargingMessages: Bool { didSet { store.set(playfulChargingMessages, forKey: "playfulChargingMessages") } }
+    var expandedCharging: Bool { didSet { store.set(expandedCharging, forKey: "expandedCharging") } }
+    var keepBatteryWhileCharging: Bool { didSet { store.set(keepBatteryWhileCharging, forKey: "keepBatteryWhileCharging") } }
+
     // MARK: Music
     var showNowPlaying: Bool { didSet { store.set(showNowPlaying, forKey: "showNowPlaying") } }
     var showMusicActivity: Bool { didSet { store.set(showMusicActivity, forKey: "showMusicActivity") } }
@@ -153,6 +165,16 @@ final class Preferences {
         lowBatteryThreshold = load("lowBatteryThreshold", Defaults.lowBatteryThreshold)
         fullChargeAlert = load("fullChargeAlert", Defaults.fullChargeAlert)
         peekDuration = load("peekDuration", Defaults.peekDuration)
+        dynamicCharging = load("dynamicCharging", true)
+        animatedBatteryFill = load("animatedBatteryFill", true)
+        dynamicBatteryColors = load("dynamicBatteryColors", true)
+        rollingBatteryPercentage = load("rollingBatteryPercentage", true)
+        chargingEnergyEffect = load("chargingEnergyEffect", true)
+        showTimeToFull = load("showTimeToFull", true)
+        chargingMilestones = load("chargingMilestones", false)
+        playfulChargingMessages = load("playfulChargingMessages", false)
+        expandedCharging = load("expandedCharging", false)
+        keepBatteryWhileCharging = load("keepBatteryWhileCharging", false)
         showNowPlaying = load("showNowPlaying", Defaults.showNowPlaying)
         showMusicActivity = load("showMusicActivity", Defaults.showMusicActivity)
         visualizerMode = VisualizerMode(rawValue: load("visualizerMode", "")) ?? Defaults.visualizerMode
@@ -184,6 +206,16 @@ final class Preferences {
         lowBatteryThreshold = Defaults.lowBatteryThreshold
         fullChargeAlert = Defaults.fullChargeAlert
         peekDuration = Defaults.peekDuration
+        dynamicCharging = true
+        animatedBatteryFill = true
+        dynamicBatteryColors = true
+        rollingBatteryPercentage = true
+        chargingEnergyEffect = true
+        showTimeToFull = true
+        chargingMilestones = false
+        playfulChargingMessages = false
+        expandedCharging = false
+        keepBatteryWhileCharging = false
         showNowPlaying = Defaults.showNowPlaying
         showMusicActivity = Defaults.showMusicActivity
         visualizerMode = Defaults.visualizerMode

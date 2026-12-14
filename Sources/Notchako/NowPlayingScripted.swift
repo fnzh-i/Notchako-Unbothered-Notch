@@ -183,6 +183,13 @@ final class ScriptedNowPlaying: NowPlayingSource {
     private var allowed: Set<String> = []
     private var denied: Set<String> = []
     private var asking: Set<String> = []
+    private let permissionCheck: @Sendable (String, Bool) -> OSStatus
+
+    init(permissionCheck: @escaping @Sendable (String, Bool) -> OSStatus = {
+        ScriptedNowPlaying.permission(for: $0, ask: $1)
+    }) {
+        self.permissionCheck = permissionCheck
+    }
 
     func start(_ update: @escaping @MainActor (NowPlayingInfo?, Data?) -> Void) {
         self.update = update
@@ -272,33 +279,31 @@ final class ScriptedNowPlaying: NowPlayingSource {
     }
 
     /// macOS asks once per app ("Notchako wants to control Spotify"). The
-    /// question is asked off the main thread so the notch never freezes.
-    private func canAsk(_ player: ScriptedPlayer) -> Bool {
+    /// Both permission preflight and consent can block inside Apple Events.
+    /// Keep both off the main thread so the notch remains responsive.
+    func canAsk(_ player: ScriptedPlayer) -> Bool {
         let id = player.bundleID
         if allowed.contains(id) { return true }
         if denied.contains(id) || asking.contains(id) { return false }
-        switch Self.permission(for: id, ask: false) {
-        case noErr:
-            allowed.insert(id)
-            return true
-        case OSStatus(errAEEventWouldRequireUserConsent):
-            asking.insert(id)
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let status = Self.permission(for: id, ask: true)
-                DispatchQueue.main.async {
-                    guard let self else { return }
-                    self.asking.remove(id)
-                    if status == noErr { self.allowed.insert(id) } else { self.denied.insert(id) }
+        asking.insert(id)
+        let check = permissionCheck
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var status = check(id, false)
+            let needsConsent = status == OSStatus(errAEEventWouldRequireUserConsent)
+            if needsConsent { status = check(id, true) }
+            let result = status
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.asking.remove(id)
+                if result == noErr {
+                    self.allowed.insert(id)
                     self.refresh()
+                } else if needsConsent || result == OSStatus(errAEEventNotPermitted) {
+                    self.denied.insert(id)
                 }
             }
-            return false
-        case OSStatus(errAEEventNotPermitted):
-            denied.insert(id)
-            return false
-        default:
-            return false
         }
+        return false
     }
 
     nonisolated private static func permission(for bundleID: String, ask: Bool) -> OSStatus {

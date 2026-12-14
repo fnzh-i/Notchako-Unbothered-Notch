@@ -1,10 +1,30 @@
 import AppKit
 import Foundation
+import CoreServices
 import Testing
 @testable import Notchako
 
 /// The Mac App Store build's music source (Apple Music and Spotify via Apple Events).
 @Suite struct AppStoreMusicTests {
+    @MainActor @Test func permissionPreflightDoesNotBlockTheUI() {
+        let began = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let source = ScriptedNowPlaying { _, ask in
+            #expect(!Thread.isMainThread)
+            #expect(!ask)
+            began.signal()
+            _ = release.wait(timeout: .now() + 2)
+            return OSStatus(errAEEventNotPermitted)
+        }
+        let start = Date()
+        #expect(!source.canAsk(.spotify))
+        #expect(Date().timeIntervalSince(start) < 1)
+        #expect(began.wait(timeout: .now() + 1) == .success)
+        // An in-flight check must not schedule another permission request.
+        #expect(!source.canAsk(.spotify))
+    }
+
     private func fields(_ parts: String...) -> String { parts.joined(separator: "\u{1F}") }
 
     @Test func parsesAppleMusic() throws {
