@@ -26,10 +26,17 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .sounds: 276
         case .notch: 292
         case .alerts: 380
-        case .music: 272
+        case .music:
+            #if EXTENSION_HOST
+            312
+            #elseif APPSTORE
+            310
+            #else
+            292
+            #endif
         case .about: 400
         #if EXTENSION_HOST
-        case .extensions: 300
+        case .extensions: 340
         #endif
         }
     }

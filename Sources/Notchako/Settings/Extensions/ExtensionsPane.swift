@@ -84,7 +84,7 @@ private struct ExtensionRow: View {
                     Text(card.summary)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.white.opacity(0.5))
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 LiquidToggle(isOn: Binding(get: { status.isEnabled }, set: setEnabled))
@@ -95,7 +95,7 @@ private struct ExtensionRow: View {
                 Text(card.stateLine)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(status.permissionHint == nil ? stateColor : .orange)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 ForEach(Array(card.actions.enumerated()), id: \.offset) { _, action in
                     PillButton(action.title, symbol: action.symbolName) { perform(action) }
@@ -107,7 +107,6 @@ private struct ExtensionRow: View {
                 Text(help)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.45))
-                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 30)
             }

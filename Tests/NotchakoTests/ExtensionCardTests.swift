@@ -213,7 +213,7 @@ import NotchWhoContract
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
         #expect(CGFloat(image.width) == width)
-        #expect(CGFloat(image.height) <= SettingsTab.extensions.bodyHeight)
+        #expect(CGFloat(image.height) + 62 <= SettingsTab.extensions.bodyHeight) // include settings tabs and insets
         #expect(backend.sent.isEmpty)
         #expect(backend.opened.isEmpty)
         guard let folder = ProcessInfo.processInfo.environment["NOTCHAKO_PANE_RENDER_DIR"] else { return }

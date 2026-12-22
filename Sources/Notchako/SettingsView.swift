@@ -24,12 +24,12 @@ struct NotchSettingsView: View {
                 switch model.settingsTab {
                 case .general: GeneralPane(prefs: model.prefs).transition(.settingsPane)
                 case .notch: NotchPane(prefs: model.prefs).transition(.settingsPane)
-                case .music: MusicPane(model: model).transition(.settingsPane)
+                case .music: scrollablePane { MusicPane(model: model) }.transition(.settingsPane)
                 case .sounds: SoundsPane(prefs: model.prefs).transition(.settingsPane)
                 case .alerts: AlertsPane(model: model).transition(.settingsPane)
                 case .about: AboutPane().transition(.settingsPane)
                 #if EXTENSION_HOST
-                case .extensions: ExtensionsPane(host: model.extensions).transition(.settingsPane)
+                case .extensions: scrollablePane { ExtensionsPane(host: model.extensions) }.transition(.settingsPane)
                 #endif
                 }
             }
@@ -39,6 +39,18 @@ struct NotchSettingsView: View {
         .padding(.horizontal, 18)
         .padding(.top, 6)
         .padding(.bottom, 14)
+    }
+
+    /// Keep the existing panel shape and controls, but allow content that grows
+    /// (track titles, extension errors or additional actions) to remain reachable.
+    private func scrollablePane<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 2)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private var tabs: some View {
@@ -138,7 +150,7 @@ private struct NotchPane: View {
     }
 }
 
-private struct MusicPane: View {
+struct MusicPane: View {
     let model: NotchModel
 
     var body: some View {
@@ -164,6 +176,8 @@ private struct MusicPane: View {
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .foregroundStyle(.white.opacity(0.45))
                 .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(status)
             #if EXTENSION_HOST
             // The live bars need system audio, which this build leaves to the
             // Browser Live Audio extension. In Direct it also follows browsers;
