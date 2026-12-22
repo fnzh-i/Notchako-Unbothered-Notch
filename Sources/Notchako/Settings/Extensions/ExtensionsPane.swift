@@ -1,3 +1,4 @@
+import BrowserLiveAudioContract
 import NotchakoExtensionKit
 import SwiftUI
 
@@ -115,7 +116,9 @@ private struct ExtensionRow: View {
     }
 
     private var stateColor: Color {
-        switch status.state {
+        if status.id == BrowserLiveAudioExtension.identifier,
+           status.state == .ready, status.lifecycle.link != .connected { return .white.opacity(0.45) }
+        return switch status.state {
         case .ready, .active: .green
         case .error, .incompatible, .updateRequired, .permissionRequired, .disconnected: .orange
         default: .white.opacity(0.45)

@@ -58,6 +58,66 @@ enum DevTools {
         }
     }
 
+    /// ImageRenderer cannot capture native ScrollViews. Render in an
+    /// offscreen hosting window instead, allow geometry callbacks to settle,
+    /// and optionally refit the canvas to the measured content. The window
+    /// is never ordered onto the screen or activated.
+    static func hostedImage<V: View>(
+        size initialSize: CGSize, scale: CGFloat = 2,
+        fittedSize: (() -> CGSize)? = nil,
+        @ViewBuilder view: (CGSize) -> V
+    ) -> CGImage? {
+        var size = initialSize
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -2000, y: -2000), size: size),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: view(size))
+        host.sizingOptions = []
+        window.contentView = host
+        defer { window.close() }
+
+        // The first proposal uses the safe estimate; the actual pane reports
+        // its natural height during host layout. Refit on the same view if it
+        // changed. The bounded loop also handles a delayed first callback.
+        for _ in 0..<3 {
+            host.frame = CGRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+            guard let fittedSize else { break }
+            let next = fittedSize()
+            if next == size { break }
+            size = next
+            window.setContentSize(size)
+            host.rootView = view(size)
+        }
+
+        host.frame = CGRect(origin: .zero, size: size)
+        host.layoutSubtreeIfNeeded()
+        host.displayIfNeeded()
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,
+                                             pixelsWide: Int(ceil(size.width * scale)),
+                                             pixelsHigh: Int(ceil(size.height * scale)),
+                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+            return nil
+        }
+        bitmap.size = size
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        return bitmap.cgImage
+    }
+
+    private static func saveHosted<V: View>(_ name: String, to dir: URL, size: CGSize,
+                                            fittedSize: (() -> CGSize)? = nil,
+                                            @ViewBuilder view: (CGSize) -> V) {
+        guard let cg = hostedImage(size: size, fittedSize: fittedSize, view: view),
+              let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else {
+            return
+        }
+        try? png.write(to: dir.appendingPathComponent("\(name).png"))
+        print("wrote \(name).png")
+    }
+
     /// A clean layout store, so snapshots never show your real widgets.
     static func freshLayouts() -> LayoutStore {
         let d = UserDefaults(suiteName: "notchako.snapshot.layouts")!
@@ -197,23 +257,43 @@ enum DevTools {
             shot("clock_\(style.rawValue)", height: 200)
         }
 
-        // Settings inside the notch, with the shared top strip.
-        let settingsModel = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchako.snapshot")!), layouts: freshLayouts())
+        // Settings snapshots use a private demo store and an inert extension
+        // backend, never the running app's settings, shelf or companions.
+        let settingsSuite = "notchako.snapshot.settings.\(UUID().uuidString)"
+        let settingsStore = UserDefaults(suiteName: settingsSuite)!
+        let settingsShelf = ShelfStore(store: settingsStore,
+                                      folder: FileManager.default.temporaryDirectory.appendingPathComponent(settingsSuite))
+        #if EXTENSION_HOST
+        let settingsHost = ExtensionHost(backend: InertExtensionBackend(),
+                                         preferences: ExtensionPreferenceStore(defaults: settingsStore),
+                                         reveal: { _ in }, openURL: { _ in })
+        let settingsModel = NotchModel(prefs: Preferences(store: settingsStore), shelf: settingsShelf,
+                                       layouts: LayoutStore(store: settingsStore), extensions: settingsHost)
+        #else
+        let settingsModel = NotchModel(prefs: Preferences(store: settingsStore), shelf: settingsShelf,
+                                       layouts: LayoutStore(store: settingsStore))
+        #endif
         settingsModel.isSnapshot = true
         settingsModel.state = .expanded
         settingsModel.page = .settings
-        save(NotchView(model: settingsModel).frame(width: 760, height: 460).background(Color(white: 0.3)), "settings_in_notch", to: dir)
+        defer { settingsStore.removePersistentDomain(forName: settingsSuite) }
+        saveHosted("settings_in_notch", to: dir, size: CGSize(width: 760, height: 460)) { size in
+            NotchView(model: settingsModel).frame(width: size.width, height: size.height)
+                .background(Color(white: 0.3))
+        }
 
-        // Every settings tab, exactly as it renders inside the notch.
-        let model = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchako.snapshot")!), layouts: freshLayouts())
-        model.isSnapshot = true
+        // Every settings tab, exactly as it renders inside the notch. Capture
+        // the measured actual pane height (including the cap for scrolling).
         for tab in SettingsTab.allCases {
-            model.settingsTab = tab
-            let v = NotchSettingsView(model: model)
-                .frame(width: 540, height: tab.bodyHeight)
-                .background(.black)
-                .environment(\.colorScheme, .dark)
-            save(v, "settings_\(tab.rawValue.lowercased())", to: dir)
+            settingsModel.settingsTab = tab
+            let fittedSize = { CGSize(width: 540, height: settingsModel.settingsBodyHeight) }
+            saveHosted("settings_\(tab.rawValue.lowercased())", to: dir,
+                       size: fittedSize(), fittedSize: fittedSize) { size in
+                NotchSettingsView(model: settingsModel)
+                    .frame(width: size.width, height: size.height)
+                    .background(.black)
+                    .environment(\.colorScheme, .dark)
+            }
         }
 
         for (name, view) in frames {

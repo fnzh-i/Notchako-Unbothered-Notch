@@ -81,6 +81,16 @@ import NotchWhoContract
         #expect(host.status(of: audio)?.summary == BrowserLiveAudioExtension.descriptor.summary)
     }
 
+    @Test func enabledAudioIsNotShownAsReadyBeforeConnection() throws {
+        let (host, backend, _) = makeTestHost()
+        host.start()
+        host.setEnabled(true, for: audio)
+        installed(host, backend, audio, connected: false)
+        #expect(try card(host, audio).stateLine == "Available · not connected")
+        installed(host, backend, audio, connected: true)
+        #expect(try card(host, audio).stateLine == "Ready")
+    }
+
     @Test func permissionButtonComesFirstAndAsksOnlyOnClick() throws {
         let (host, backend, _) = makeTestHost()
         host.start()

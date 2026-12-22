@@ -9,6 +9,46 @@ import Testing
 @MainActor @Suite struct SettingsLayoutTests {
     private let chromeHeight: CGFloat = 62 // tabs, gap, top/bottom insets, scroll padding
 
+    @Test func activePaneMeasurementGrowsShrinksAndCapsTheNotch() {
+        let store = UserDefaults(suiteName: "notchako.settings.measurements.\(UUID())")!
+        let shelf = ShelfStore(store: store, folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let layouts = LayoutStore(store: store)
+        #if EXTENSION_HOST
+        let (host, _, _) = makeTestHost()
+        let model = NotchModel(prefs: Preferences(store: store), shelf: shelf, layouts: layouts, extensions: host)
+        #else
+        let model = NotchModel(prefs: Preferences(store: store), shelf: shelf, layouts: layouts)
+        #endif
+        model.isSnapshot = true
+        model.state = .expanded
+        model.page = .settings
+        model.notchSize = CGSize(width: 200, height: 32)
+        model.settingsTab = .notch
+        model.recordSettingsPaneHeight(209, for: .notch)
+        #expect(model.size.height == 32 + 209 + model.settingsChromeHeight)
+        let compact = model.size.height
+        model.recordSettingsPaneHeight(260, for: .notch)
+        #expect(model.size.height == compact + 51)
+        model.recordSettingsPaneHeight(209, for: .notch)
+        #expect(model.size.height == compact)
+        model.recordSettingsPaneHeight(900, for: .notch)
+        #expect(model.size.height <= 460)
+        model.recordSettingsPaneHeight(209, for: .notch)
+        #expect(model.size.height == compact)
+        for invalid in [CGFloat.nan, -CGFloat.infinity, CGFloat.zero, CGFloat(-4)] {
+            model.recordSettingsPaneHeight(invalid, for: .notch)
+            #expect(model.size.height == compact)
+        }
+        model.recordSettingsPaneHeight(123, for: .music)
+        #expect(model.size.height == compact)
+        model.prefs.cornerRadius = 64
+        #expect(model.size.height > compact) // extra corner clearance
+        model.page = .home
+        let home = model.size
+        model.recordSettingsPaneHeight(999, for: .notch)
+        #expect(model.size == home)
+    }
+
     @Test func musicPaneFitsAtBothWidthLimits() throws {
         let store = UserDefaults(suiteName: "notchako.settings.layout.\(UUID())")!
         let shelf = ShelfStore(store: store, folder: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
