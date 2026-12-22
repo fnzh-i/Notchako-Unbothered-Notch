@@ -69,6 +69,9 @@ BUILD_ROOT="$(cd "$BUILD_ROOT" && pwd)"
 if [[ "$CONFIGURATION" == debug ]]; then
   OUT="$BUILD_ROOT/Direct-Debug"
   ZIP_NAME=Notchako-Direct-Debug.zip
+elif [[ -n "$TEAM" && "$NATIVE" == 0 ]]; then
+  OUT="$BUILD_ROOT/Direct-Release"
+  ZIP_NAME=Notchako-Direct.zip
 else
   OUT="$BUILD_ROOT/Direct"
   ZIP_NAME=Notchako-Direct.zip
@@ -76,7 +79,10 @@ fi
 SCRATCH="$BUILD_ROOT/Direct/swiftpm"
 OUT_APP="$OUT/Notchako Direct.app"
 OUT_ZIP="$OUT/$ZIP_NAME"
+[[ ! -L "$OUT" ]] || { echo "Linked Direct output refused." >&2; exit 1; }
 mkdir -p "$OUT"
+[[ ! -L "$OUT_ZIP" && ( ! -e "$OUT_ZIP" || -f "$OUT_ZIP" ) ]] || { echo "Direct archive destination must be a regular file." >&2; exit 1; }
+[[ ! -L "$OUT_APP" && ( ! -e "$OUT_APP" || -d "$OUT_APP" ) ]] || { echo "Direct app destination must be a directory." >&2; exit 1; }
 LOCK="$BUILD_ROOT/.direct-package.lock"
 mkdir "$LOCK" || { echo "Another Direct packaging operation is active." >&2; exit 1; }
 STAGE=""
@@ -86,6 +92,7 @@ trap cleanup EXIT
 # Sign outside synced folders: Finder tags added during assembly invalidate signatures.
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/notchako-direct.XXXXXX")"
 APP="$STAGE/Notchako Direct.app"
+if [[ -n "$TEAM" && "$NATIVE" == 0 ]]; then SCRATCH="$STAGE/swiftpm"; fi
 # Same linker flags as scripts/appstore.sh, so every edition records the same
 # SDK version and gets the same system behaviour and look.
 FLAGS=(-c "$CONFIGURATION" --scratch-path "$SCRATCH")
@@ -122,14 +129,14 @@ ditto -c -k --norsrc --keepParent "$APP" "$STAGE/$ZIP_NAME"
 mkdir "$STAGE/readback"
 ditto -x -k "$STAGE/$ZIP_NAME" "$STAGE/readback"
 scripts/verify-distribution.sh direct "$STAGE/readback/Notchako Direct.app" "${VERIFY[@]+"${VERIFY[@]}"}"
-[[ ! -L "$OUT_ZIP" && ! -L "$OUT_APP" ]] || { echo "Linked Direct artifact refused." >&2; exit 1; }
+[[ ! -L "$OUT_ZIP" && ( ! -e "$OUT_ZIP" || -f "$OUT_ZIP" ) && ! -L "$OUT_APP" && ( ! -e "$OUT_APP" || -d "$OUT_APP" ) ]] || { echo "Invalid Direct artifact destination." >&2; exit 1; }
 CANDIDATE="$(mktemp -d "$OUT/.candidate.XXXXXX")"
 cp -X "$STAGE/$ZIP_NAME" "$CANDIDATE/$ZIP_NAME"
 cmp -s "$STAGE/$ZIP_NAME" "$CANDIDATE/$ZIP_NAME" || { echo "ZIP copy mismatch." >&2; exit 1; }
+ditto "$APP" "$CANDIDATE/Notchako Direct.app"
 mv -f "$CANDIDATE/$ZIP_NAME" "$OUT_ZIP"
 echo "Verified canonical ZIP: $OUT_ZIP"
 shasum -a 256 "$OUT_ZIP"
-ditto "$APP" "$CANDIDATE/Notchako Direct.app"
 if [[ -e "$OUT_APP" ]]; then mv "$OUT_APP" "$CANDIDATE/previous.app"; fi
 if ! mv "$CANDIDATE/Notchako Direct.app" "$OUT_APP"; then
   [[ ! -e "$CANDIDATE/previous.app" ]] || mv "$CANDIDATE/previous.app" "$OUT_APP"
@@ -141,6 +148,8 @@ if [[ "$CONFIGURATION" == debug ]]; then
 fi
 if [[ "$IDENTITY" == "-" ]]; then
   echo "Local ad-hoc build only. Developer ID signing and notarization are required before distribution."
+elif (( NATIVE )); then
+  echo "Developer ID signed local native validation only; not a universal release or notarized."
 else
   echo "Developer ID signed with app group $TEAM.dev.fnsh.notchako. Not submitted or notarized. See Distribution/README.md."
 fi

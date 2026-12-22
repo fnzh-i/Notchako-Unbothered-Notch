@@ -41,6 +41,10 @@ Validate complete signing inputs before compilation, profile team/identity/expir
 
 Direct clears its fallback display on connection, rejects old fallback callbacks and stale companion commands; the host retains shared artwork only when the actual companion artwork ID matches and clears changed artwork. The shared controller ignores callbacks from stopped sessions and clears old artwork on a track change. Scripted and legacy adapter paths also invalidate callbacks when stopped. Regression coverage includes silent connected companion, delayed prior callback, shared/changed artwork and invalid seeks. **Full four-edition Swift tests passed:** Direct 243 + 12; companion-capable Store 189 + 12; standalone Store 102 + 12; legacy 102 + 12 (684 test executions). Tests use local stand-ins; no real media playback, Apple upload, or release endorsement.
 
+## Pass 4 — Close independent release race and recovery findings
+
+Decode and validate the same immutable staged provisioning profile that is embedded and read back from the installer. Reject wrong-type or linked output artifacts and isolate universal signed Direct output from local/native/debug builds. Require secure timestamp evidence for signed distribution verification. The private runner now validates complete journals, rejects malformed/unknown state, checks file descriptors and version inode ownership, persists directory changes and refuses uncertain retry. **64 public and 8 private synthetic tests passed.** All signing/Apple paths remain deliberately unexecuted.
+
 ## Previous report (historical)
 
 # Add isolated Direct Edition and experimental NotchWho foundation

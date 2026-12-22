@@ -22,6 +22,10 @@ BUILD_ROOT="$(cd "$BUILD_ROOT" && pwd -P)"
 OUT="$BUILD_ROOT/AppStore"
 [[ ! -L "$OUT" ]] || fail "Linked output directory refused."
 mkdir -p "$OUT"
+for DEST in "$OUT/Notchako-AppStore-Validation.zip" "$OUT/Notchako.pkg"; do
+  [[ ! -L "$DEST" && ( ! -e "$DEST" || -f "$DEST" ) ]] || fail "Archive destination must be a regular file."
+done
+[[ ! -L "$OUT/Notchako.app" && ( ! -e "$OUT/Notchako.app" || -d "$OUT/Notchako.app" ) ]] || fail "App destination must be a directory."
 LOCK="$OUT/.package.lock"
 mkdir "$LOCK" || fail "Another Store packaging operation is active."
 STAGE=""
@@ -49,7 +53,8 @@ BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Support/Info.plist)
 SCRATCH="$BUILD_ROOT/AppStore-swiftpm"
 if (( SIGNED )); then
   SCRATCH="$STAGE/swiftpm"
-  security cms -D -i "$PROFILE" > "$STAGE/profile.plist" || fail "Cannot decode provisioning profile."
+  cp -X "$PROFILE" "$STAGE/embedded.provisionprofile"
+  security cms -D -i "$STAGE/embedded.provisionprofile" > "$STAGE/profile.plist" || fail "Cannot decode provisioning profile."
   python3 Distribution/validate_store_profile.py "$STAGE/profile.plist" "$TEAM_ID" "$BUNDLE_ID"
 fi
 echo "Building Notchako $VERSION ($BUILD) for the Mac App Store…"
@@ -66,7 +71,8 @@ printf "APPL????" > "$APP/Contents/PkgInfo"
 xattr -cr "$APP"
 
 if (( SIGNED )); then
-  cp -X "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+  cp -X "$STAGE/embedded.provisionprofile" "$APP/Contents/embedded.provisionprofile"
+  cmp -s "$STAGE/embedded.provisionprofile" "$APP/Contents/embedded.provisionprofile" || fail "Embedded profile changed."
   SIGNING_ENTITLEMENTS="$STAGE/signing.entitlements"
   cp "$ENTITLEMENTS" "$SIGNING_ENTITLEMENTS"
   /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $TEAM_ID.$BUNDLE_ID" \
@@ -89,6 +95,7 @@ if (( SIGNED )); then
   while IFS= read -r -d '' PACKAGED; do
     COUNT=$((COUNT + 1))
     scripts/verify-distribution.sh appstore "$PACKAGED" --release "$TEAM_ID"
+    cmp -s "$STAGE/embedded.provisionprofile" "$PACKAGED/Contents/embedded.provisionprofile" || fail "Packaged profile changed."
   done < "$STAGE/apps.txt"
   [[ "$COUNT" == 1 ]] || fail "Expected exactly one verified app in package payload."
 else
@@ -117,9 +124,10 @@ fi
 ditto "$APP" "$CANDIDATE/Notchako.app"
 # Reject symlinks instead of following a linked output. All previous artifacts
 # remain intact until the verified candidates are ready.
-for DEST in "$OUT/$ZIP" "$OUT/Notchako.pkg" "$OUT/Notchako.app"; do
-  [[ ! -L "$DEST" ]] || fail "Linked output artifact refused."
+for DEST in "$OUT/$ZIP" "$OUT/Notchako.pkg"; do
+  [[ ! -L "$DEST" && ( ! -e "$DEST" || -f "$DEST" ) ]] || fail "Archive destination must be a regular file."
 done
+[[ ! -L "$OUT/Notchako.app" && ( ! -e "$OUT/Notchako.app" || -d "$OUT/Notchako.app" ) ]] || fail "App destination must be a directory."
 if [[ -e "$OUT/Notchako.app" ]]; then mv "$OUT/Notchako.app" "$CANDIDATE/previous.app"; fi
 if ! mv "$CANDIDATE/Notchako.app" "$OUT/Notchako.app"; then
   [[ ! -e "$CANDIDATE/previous.app" ]] || mv "$CANDIDATE/previous.app" "$OUT/Notchako.app"

@@ -66,7 +66,9 @@ PRIVACY=Support/AppStore-Companions/PrivacyInfo.xcprivacy
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO")
 BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$INFO")
 # Assembled and signed outside synced folders (Finder tags break the signature).
+[[ ! -L "$OUT" ]] || { echo "Linked companion output refused." >&2; exit 1; }
 mkdir -p "$OUT"
+[[ ! -L "$OUT/Notchako.app" && ( ! -e "$OUT/Notchako.app" || -d "$OUT/Notchako.app" ) ]] || { echo "Companion app destination must be a directory." >&2; exit 1; }
 LOCK="$OUT/.package.lock"
 mkdir "$LOCK" || { echo "Another companion validation is active." >&2; exit 1; }
 STAGE=""
@@ -112,7 +114,7 @@ if [[ -n "$TEAM" ]]; then
 fi
 scripts/verify-distribution.sh appstore-companions "$APP"
 
-[[ ! -L "$OUT/Notchako.app" ]] || { echo "Linked companion output refused." >&2; exit 1; }
+[[ ! -L "$OUT/Notchako.app" && ( ! -e "$OUT/Notchako.app" || -d "$OUT/Notchako.app" ) ]] || { echo "Invalid companion app destination." >&2; exit 1; }
 CANDIDATE="$(mktemp -d "$OUT/.candidate.XXXXXX")"
 ditto "$APP" "$CANDIDATE/Notchako.app"
 if [[ -e "$OUT/Notchako.app" ]]; then mv "$OUT/Notchako.app" "$CANDIDATE/previous.app"; fi

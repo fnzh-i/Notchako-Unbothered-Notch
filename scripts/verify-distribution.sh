@@ -53,6 +53,7 @@ for ARCH in $ARCHS; do
   if [[ "$MODE" == debug && -n "$TEAM" ]]; then fail "Debug must be ad-hoc"; fi
   if [[ -n "$EXPECTED_TEAM" ]]; then
     [[ "$TEAM" == "$EXPECTED_TEAM" ]] || fail "Signature belongs to a different team"
+    grep -q '^Timestamp=.' "$TMP/signature.txt" || fail "Secure distribution timestamp is missing"
     if [[ "$EDITION" == direct ]]; then
       grep -q '^Authority=Developer ID Application:' "$TMP/signature.txt" || fail "Developer ID Application signature required"
     else

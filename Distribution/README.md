@@ -190,10 +190,10 @@ After regression/security review and release authorization, use an existing Keyc
 
 ```sh
 # Use a ZIP built with DIRECT_SIGN_IDENTITY set to Developer ID, never the ad-hoc or debug build.
-xcrun notarytool submit build/Direct/Notchako-Direct.zip --keychain-profile NOTCHAKO_NOTARY --wait
+xcrun notarytool submit build/Direct-Release/Notchako-Direct.zip --keychain-profile NOTCHAKO_NOTARY --wait
 # Continue only if the returned status is Accepted. Extract outside synced folders.
 RELEASE_DIR="$(mktemp -d)"
-ditto -x -k build/Direct/Notchako-Direct.zip "$RELEASE_DIR"
+ditto -x -k build/Direct-Release/Notchako-Direct.zip "$RELEASE_DIR"
 APP="$RELEASE_DIR/Notchako Direct.app"
 xcrun stapler staple "$APP"
 xcrun stapler validate "$APP"
@@ -201,7 +201,7 @@ codesign --verify --deep --strict "$APP"
 spctl --assess --type execute --verbose=4 "$APP"
 # Re-create the zip from this nonsynced, stapled app, preserving its ticket.
 # Then verify a downloaded clean-Mac install.
-ditto -c -k --keepParent "$APP" build/Direct/Notchako-Direct.zip
+ditto -c -k --keepParent "$APP" build/Direct-Release/Notchako-Direct.zip
 ```
 
 No notarization or Developer ID acceptance is established by local ad-hoc checks. Preserve and review the notary submission log, certificate team, app group, runtime flags, absence of debugging entitlements, and Gatekeeper results.
@@ -235,3 +235,5 @@ New packages embed edition and build-configuration markers in every executable s
 ### Transactional package gates
 
 Store and Direct packaging use private staging, output locks, and verified candidate copies before replacing canonical files. Store distribution signing requires all four explicit signing inputs, an authorized profile matching the team, app identifier, expiry and signing certificate, a signed installer and verified expanded app. Local ad-hoc output cannot replace an earlier signed package. For universal Developer ID distribution, pin the SDK to its canonical repository and a full reviewed commit; local native validation stays available. A failed scanner or lock acquisition never counts as a verified package.
+
+Universal, pinned Developer ID Direct builds use `Direct-Release/` with fresh scratch; ad-hoc and signed native test builds remain in `Direct/`, and debug in `Direct-Debug/`. Local tests cannot replace the universal release archive. Output archives/packages are individually verified before publication; the convenience app is not the distribution artifact.

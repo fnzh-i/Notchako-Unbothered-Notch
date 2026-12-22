@@ -179,6 +179,22 @@ class ScriptTests(unittest.TestCase):
             self.assertIn("active", result.stderr)
             self.assertEqual(prior.read_bytes(), b"verified fixture")
 
+    def test_archive_directory_and_linked_outputs_are_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "AppStore" / "Notchako.pkg").mkdir(parents=True)
+            result = run_script("appstore.sh", NOTCHAKO_BUILD_ROOT=directory)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("regular file", result.stderr)
+            kit = root / "Kit"; kit.mkdir(); (kit / "Package.swift").write_text("// mock")
+            (root / "elsewhere").mkdir()
+            for edition, script in [("Direct", "direct.sh"), ("AppStore-Companions", "appstore-companions.sh")]:
+                (root / edition).symlink_to(root / "elsewhere", target_is_directory=True)
+                result = run_script(script, "--native", NOTCHAKO_BUILD_ROOT=directory,
+                                    NOTCHAKO_EXTENSIONKIT_PATH=str(kit))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Linked", result.stderr)
+
     def test_private_release_directory_is_ignored(self):
         for path in [".release-private/app-store/release.sh", ".release-private/app-store/README.md",
                      "notchako.env", "arbitrary-name.p8", "custom/Notchako.app/Contents/Info.plist",
