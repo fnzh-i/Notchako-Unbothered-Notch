@@ -200,7 +200,11 @@ class DistributionConfigurationTests(unittest.TestCase):
         companions = plist("Configuration/AppStore-Companions-Info.plist")
         self.assertIn("NSAudioCaptureUsageDescription", shipped)
         self.assertNotIn("NSAudioCaptureUsageDescription", companions)
-        self.assertEqual(companions, {k: v for k, v in shipped.items() if k != "NSAudioCaptureUsageDescription"})
+        version_keys = {"CFBundleVersion", "CFBundleShortVersionString"}
+        self.assertEqual({k: v for k, v in companions.items() if k not in version_keys},
+                         {k: v for k, v in shipped.items() if k not in version_keys | {"NSAudioCaptureUsageDescription"}})
+        for info in (shipped, companions):
+            self.assertTrue(all(isinstance(info.get(k), str) and info[k] for k in version_keys))
 
     def test_companions_entitlements_only_drop_audio_input(self):
         shipped = plist("Support/AppStore/Notchako.entitlements")

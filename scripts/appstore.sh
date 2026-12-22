@@ -47,7 +47,7 @@ if [[ -n "${APP_IDENTITY:-}" ]]; then
   xattr -cr "$APP"
   codesign --force --options runtime --timestamp --entitlements "$SIGNED" --sign "$APP_IDENTITY" "$APP"
   rm "$SIGNED"
-  scripts/verify-distribution.sh appstore "$APP"
+  scripts/verify-distribution.sh appstore "$APP" --release "$TEAM_ID"
   productbuild --component "$APP" /Applications --sign "$INSTALLER_IDENTITY" "$STAGE/Notchako.pkg"
   # Double-check the package before it goes anywhere near Apple.
   CHECK="$STAGE/pkgcheck"

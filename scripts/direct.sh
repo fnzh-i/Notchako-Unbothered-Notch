@@ -102,14 +102,16 @@ fi
 SIGN=(--force --options runtime --sign "$IDENTITY")
 [[ "$IDENTITY" == "-" ]] || SIGN+=(--timestamp)
 codesign "${SIGN[@]}" --entitlements "$ENTITLEMENTS" "$APP"
-scripts/verify-distribution.sh direct "$APP"
+VERIFY=()
+if [[ "$CONFIGURATION" == debug ]]; then VERIFY=(--debug); elif [[ -n "$TEAM" && "$NATIVE" == 0 ]]; then VERIFY=(--release "$TEAM"); fi
+scripts/verify-distribution.sh direct "$APP" "${VERIFY[@]+"${VERIFY[@]}"}"
 # ZIP bytes remain stable even if a sync provider later attaches FinderInfo to
 # the ZIP file itself. Never archive the convenience copy in the synced checkout.
 ditto -c -k --norsrc --keepParent "$APP" "$STAGE/$ZIP_NAME"
 cp -X "$STAGE/$ZIP_NAME" "$OUT_ZIP"
 mkdir "$STAGE/readback"
 ditto -x -k "$OUT_ZIP" "$STAGE/readback"
-scripts/verify-distribution.sh direct "$STAGE/readback/Notchako Direct.app"
+scripts/verify-distribution.sh direct "$STAGE/readback/Notchako Direct.app" "${VERIFY[@]+"${VERIFY[@]}"}"
 echo "Verified canonical ZIP: $OUT_ZIP"
 shasum -a 256 "$OUT_ZIP"
 rm -rf "$OUT_APP"

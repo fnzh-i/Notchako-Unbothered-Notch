@@ -4,6 +4,7 @@ Nothing here builds Notchako, uploads or launches anything. The verifier cases
 compile a tiny stand-in executable and sign it ad-hoc in a temporary folder.
 """
 import os
+import hashlib
 from pathlib import Path
 import plistlib
 import re
@@ -23,7 +24,8 @@ EDITIONS = {
     "direct": ("Direct", "Notchako-Direct"),
 }
 # The shipped security metadata must stay unchanged in this refactor.
-UNCHANGED = ["Support/AppStore/Notchako.entitlements", "Support/AppStore/PrivacyInfo.xcprivacy"]
+UNCHANGED = {"Support/AppStore/Notchako.entitlements": "cb5a0de4d97571d9294496e2202e42d9983b35184f1dd6c1f7f27dd2cdca33bb",
+             "Support/AppStore/PrivacyInfo.xcprivacy": "05d9004b6f20c352b6d3154861bdf9a177d25848830afbf6c7f3e26530b96818"}
 SHIPPED_PRIVACY = "Support/AppStore/PrivacyInfo.xcprivacy"
 COMPANIONS_PRIVACY = "Support/AppStore-Companions/PrivacyInfo.xcprivacy"
 # Extra linker flags that would change the recorded SDK version; no script may use them.
@@ -53,12 +55,14 @@ def run_script(name, *args, **env):
                    if key not in SIGNING_VARIABLES | {"NOTCHAKO_EXTENSIONKIT_URL"}}
     # A case that gets past the option checks by mistake stops at the missing SDK
     # (status 1) and, should it get further, writes into a throwaway folder.
-    scratch = Path(tempfile.gettempdir()) / "notchako-script-tests"
-    environment["NOTCHAKO_EXTENSIONKIT_PATH"] = str(scratch / "no-sdk")
-    environment["NOTCHAKO_BUILD_ROOT"] = str(scratch / "build")
-    environment.update(env)
-    return subprocess.run(["bash", str(SCRIPTS / name), *args], cwd=ROOT, env=environment,
-                          capture_output=True, text=True, timeout=60)
+    with tempfile.TemporaryDirectory(prefix="notchako-script-tests-") as directory:
+        scratch = Path(directory)
+        environment["NOTCHAKO_EXTENSIONKIT_PATH"] = str(scratch / "no-sdk")
+        environment["NOTCHAKO_BUILD_ROOT"] = str(scratch / "build")
+        environment.update(env)
+        return subprocess.run(["bash", str(SCRIPTS / name), *args], cwd=ROOT, env=environment,
+                              capture_output=True, text=True, timeout=60)
+
 
 
 class DirectConfigurationTests(unittest.TestCase):
@@ -102,13 +106,10 @@ class ScriptTests(unittest.TestCase):
             if "Configuration/Direct.entitlements" in line and not line.lstrip().startswith("#"):
                 self.assertTrue(line.lstrip().startswith("cp "), line)
 
-    def test_shipped_security_metadata_matches_the_last_commit(self):
-        for path in UNCHANGED:
+    def test_shipped_security_metadata_matches_audited_baseline(self):
+        for path, expected in UNCHANGED.items():
             with self.subTest(path=path):
-                committed = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"], capture_output=True)
-                if committed.returncode != 0:
-                    self.skipTest("git history is not available")
-                self.assertEqual((ROOT / path).read_bytes(), committed.stdout)
+                self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), expected)
 
     def test_public_appstore_is_build_only(self):
         source = (SCRIPTS / "appstore.sh").read_text()
@@ -321,32 +322,42 @@ class VerifierTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.folder, ignore_errors=True)
 
-    def make_app(self, edition, privacy, groups=None, source="int main(void) { return 0; }"):
+    def make_app(self, edition, privacy, groups=None, source="int main(void) { return 0; }",
+                 marker=None, mode="release", extra_entitlements=None, bundled_overrides=None):
         info, entitlements = {
             "appstore": ("Support/Info.plist", "Support/AppStore/Notchako.entitlements"),
             "appstore-companions": ("Configuration/AppStore-Companions-Info.plist",
                                     "Configuration/AppStore-Companions.entitlements"),
+            "direct": ("Configuration/Direct-Info.plist", "Configuration/Direct.entitlements"),
         }[edition]
         app = self.folder / edition / "Notchako.app"
         (app / "Contents/MacOS").mkdir(parents=True)
         (app / "Contents/Resources").mkdir()
         shutil.copy(ROOT / info, app / "Contents/Info.plist")
+        if bundled_overrides:
+            bundled = plist(info); bundled.update(bundled_overrides)
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps(bundled))
         shutil.copy(ROOT / privacy, app / "Contents/Resources/PrivacyInfo.xcprivacy")
         main = self.folder / f"{edition}.c"
         main.write_text(source)
         subprocess.run(["xcrun", "clang", "-mmacosx-version-min=15.0", "-o", str(app / "Contents/MacOS/Notchako"),
-                        f"-Wl,-sectcreate,__TEXT,__info_plist,{ROOT / info}", str(main)], check=True)
+                        f"-Wl,-sectcreate,__TEXT,__info_plist,{ROOT / info}",
+                        f"-Wl,-sectcreate,__TEXT,__notch_edition,{ROOT / 'Configuration/BuildMarkers' / ((marker or edition) + '.txt')}",
+                        f"-Wl,-sectcreate,__TEXT,__notch_build,{ROOT / 'Configuration/BuildMarkers' / (mode + '.txt')}",
+                        str(main)], check=True)
         signed = self.folder / f"{edition}.entitlements"
         values = plistlib.loads((ROOT / entitlements).read_bytes())
         if groups is not None:
             values["com.apple.security.application-groups"] = groups
+        if extra_entitlements:
+            values.update(extra_entitlements)
         signed.write_bytes(plistlib.dumps(values))
         subprocess.run(["codesign", "--force", "--options", "runtime", "--entitlements", str(signed),
                         "--sign", "-", str(app)], check=True, capture_output=True)
         return app
 
-    def verify(self, edition, app):
-        return run_script("verify-distribution.sh", edition, str(app))
+    def verify(self, edition, app, *args):
+        return run_script("verify-distribution.sh", edition, str(app), *args)
 
     def test_companions_build_with_its_own_manifest_passes(self):
         result = self.verify("appstore-companions", self.make_app("appstore-companions", COMPANIONS_PRIVACY))
@@ -379,6 +390,51 @@ class VerifierTests(unittest.TestCase):
         result = self.verify("appstore", self.make_app("appstore", SHIPPED_PRIVACY, source=uses_disk_space))
         self.assertEqual(result.returncode, 1)
         self.assertIn("NSPrivacyAccessedAPICategoryDiskSpace", result.stderr)
+
+    def test_store_with_wrong_marker_is_rejected(self):
+        result = self.verify("appstore", self.make_app("appstore", SHIPPED_PRIVACY, marker="appstore-companions"))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("marker", result.stderr)
+
+    def test_store_extra_entitlement_is_rejected(self):
+        result = self.verify("appstore", self.make_app("appstore", SHIPPED_PRIVACY,
+                             extra_entitlements={"com.apple.security.get-task-allow": True}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("entitlements", result.stderr)
+
+    def test_store_bundle_version_mismatch_is_rejected(self):
+        result = self.verify("appstore", self.make_app("appstore", SHIPPED_PRIVACY,
+                             bundled_overrides={"CFBundleVersion": "999"}))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("plist", result.stderr)
+
+    def test_store_wrong_manifest_is_rejected(self):
+        result = self.verify("appstore", self.make_app("appstore", COMPANIONS_PRIVACY))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Privacy manifest", result.stderr)
+
+    def test_private_mediaremote_symbol_is_rejected(self):
+        source = 'const char *name = "MRMediaRemoteGetNowPlayingInfo"; int main(void) { return name[0] == 0; }'
+        result = self.verify("appstore", self.make_app("appstore", SHIPPED_PRIVACY, source=source))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Restricted module", result.stderr)
+
+    def test_debug_direct_requires_explicit_mode(self):
+        app = self.make_app("direct", SHIPPED_PRIVACY, mode="debug")
+        self.assertNotEqual(self.verify("direct", app).returncode, 0)
+        result = self.verify("direct", app, "--debug")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(self.verify("direct", app, "--release", "ABCDE12345").returncode, 0)
+
+    def test_failed_arch_scanner_is_rejected(self):
+        app = self.make_app("appstore", SHIPPED_PRIVACY)
+        fake = self.folder / "lipo"
+        fake.write_text("#!/bin/bash\nexit 9\n")
+        fake.chmod(0o700)
+        result = run_script("verify-distribution.sh", "appstore", str(app),
+                            PATH=f"{self.folder}:{os.environ['PATH']}")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("architectures", result.stderr)
 
     def test_shipped_manifest_covers_a_stand_in_shipped_app(self):
         result = self.verify("appstore", self.make_app("appstore", SHIPPED_PRIVACY))

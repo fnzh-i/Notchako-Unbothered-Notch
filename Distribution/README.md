@@ -225,3 +225,8 @@ App Store updates remain managed by Apple. Direct currently uses manual replacem
 ## Release gates
 
 Every edition must pass existing regressions and hardware/manual camera tests. Before any facial authentication claim for NotchWho, validate recognition/liveness model licensing, weights, calibration, false acceptance/rejection and replay spoof resistance. No model is approved merely by adding the distribution plumbing. No macOS password storage, replay, authentication database changes, private login APIs or lock-screen overlays are permitted.
+
+
+### Compiled edition verification
+
+New packages embed edition and build-configuration markers in every executable slice. The verifier requires those markers, the exact reviewed manifest/entitlement policy, matching embedded and bundled metadata, successful inspection tools and the expected signature. Existing artifacts pre-dating the markers must be rebuilt for this verifier. Default verifies a local release-configuration artifact (including ad-hoc). For local Direct debug pass `--debug`; for universal distribution pass `--release TEAM` with the intended team identifier. The Store companion candidate is local-validation only. This gate is not notarization or App Review.

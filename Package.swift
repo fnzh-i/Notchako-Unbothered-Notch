@@ -39,6 +39,8 @@ let editionSettings: [SwiftSetting] =
     (appStore ? [.define("APPSTORE"), .define("APP_STORE")] : direct ? [.define("DIRECT_DISTRIBUTION")] : [])
     + (extensionHost ? [.define("EXTENSION_HOST")] : [])
     + (notchWhoExtension ? [.define("NOTCHWHO_EXTENSION")] : [])
+let markers = configuration.appendingPathComponent("BuildMarkers")
+let editionMarker = markers.appendingPathComponent((appStoreCompanions ? "appstore-companions" : edition) + ".txt").path
 let logo = support.appendingPathComponent("Logo-256.png").path
 let popHover = support.appendingPathComponent("Sounds/pop-hover.wav").path
 let popPress = support.appendingPathComponent("Sounds/pop-press.wav").path
@@ -99,13 +101,21 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                                            "-Xlinker", "__info_plist", "-Xlinker", infoPlist,
                                            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                                           "-Xlinker", "__notch_edition", "-Xlinker", editionMarker,
+                                           "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                                            "-Xlinker", "__logo", "-Xlinker", logo,
                                            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                                            "-Xlinker", "__pop_hover", "-Xlinker", popHover,
                                            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                                            "-Xlinker", "__pop_press", "-Xlinker", popPress,
                                            "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
-                                           "-Xlinker", "__tako", "-Xlinker", tako])]
+                                           "-Xlinker", "__tako", "-Xlinker", tako]),
+                             .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                                           "-Xlinker", "__notch_build", "-Xlinker",
+                                           markers.appendingPathComponent("release.txt").path], .when(configuration: .release)),
+                             .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
+                                           "-Xlinker", "__notch_build", "-Xlinker",
+                                           markers.appendingPathComponent("debug.txt").path], .when(configuration: .debug))]
         ),
         .testTarget(name: "FluidMotionTests", dependencies: ["FluidMotion"]),
         .testTarget(name: "NotchakoTests", dependencies: ["Notchako"] + kitProducts, swiftSettings: editionSettings),

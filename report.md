@@ -29,6 +29,10 @@ Git ignore rules prevent accidental tracking, not access-control bypass or histo
 
 ---
 
+## Pass 1 — Fail closed on malformed or wrong-edition distribution artifacts
+
+Embed edition and configuration markers in each Mach-O slice, check all signed slices, compare embedded and bundled metadata, verify exact entitlement and reviewed manifest policies, and scan for private frameworks/symbols with mandatory tool success. Distinguish local/debug verification from universal team-signed distribution. Add malicious/mismatched synthetic fixtures and fixed audited security metadata checks. Companion candidate version may evolve independently; no Store capability or permission change. **60 regression tests passed** (including synthetic signed stand-ins). Prior builds without markers require a rebuild, not a bypass. No live signing or upload.
+
 ## Previous report (historical)
 
 # Add isolated Direct Edition and experimental NotchWho foundation
