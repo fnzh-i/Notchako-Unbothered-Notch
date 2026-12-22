@@ -53,6 +53,18 @@ if [[ -n "$TEAM" && "$NATIVE" == 0 ]]; then
     echo "Universal Developer ID release requires the canonical SDK repository and full commit revision." >&2; exit 2;
   }
 fi
+# Public updater settings are optional until the owner has generated a real
+# application-specific public key and chosen the approved HTTPS feed. Partial,
+# ad-hoc, native-only, and debug updater configurations fail before compilation.
+UPDATER=0
+unset NOTCHAKO_DIRECT_UPDATER_INFO_PLIST
+if [[ -n "${NOTCHAKO_UPDATE_PUBLIC_KEY:-}" || -n "${NOTCHAKO_UPDATE_FEED_URL:-}" ]]; then
+  [[ -n "${NOTCHAKO_UPDATE_PUBLIC_KEY:-}" && -n "${NOTCHAKO_UPDATE_FEED_URL:-}" &&
+     -n "$TEAM" && "$NATIVE" == 0 && "$CONFIGURATION" == release ]] || {
+    echo "Direct updater requires both public configuration values and a universal Developer ID release." >&2; exit 2;
+  }
+  UPDATER=1
+fi
 # Direct is an extension host: it compiles the shared SDK from the sibling
 # Notchako-Extensions checkout unless a pinned commit is chosen instead.
 if [[ -z "${NOTCHAKO_EXTENSIONKIT_URL:-}" ]]; then
@@ -93,6 +105,22 @@ trap cleanup EXIT
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/notchako-direct.XXXXXX")"
 APP="$STAGE/Notchako Direct.app"
 if [[ -n "$TEAM" && "$NATIVE" == 0 ]]; then SCRATCH="$STAGE/swiftpm"; fi
+INFO="Configuration/Direct-Info.plist"
+if (( UPDATER )); then
+  INFO="$STAGE/Direct-Info.plist"
+  python3 Distribution/sparkle_policy.py prepare Configuration/Direct-Info.plist "$INFO"
+  export NOTCHAKO_DIRECT_UPDATER_INFO_PLIST="$INFO"
+  # SwiftPM checks the pinned binary itself when linking. Independently verify
+  # the exact upstream archive used by this manual bundler before extraction.
+  SPARKLE_ZIP="$STAGE/Sparkle.zip"
+  SPARKLE_URL="$(python3 Distribution/sparkle_policy.py url)"
+  SPARKLE_HASH="$(python3 Distribution/sparkle_policy.py checksum)"
+  curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+       --max-time 180 "$SPARKLE_URL" -o "$SPARKLE_ZIP"
+  [[ "$(shasum -a 256 "$SPARKLE_ZIP" | awk '{print $1}')" == "$SPARKLE_HASH" ]] ||
+    { echo "Sparkle archive checksum mismatch." >&2; exit 1; }
+  ditto -x -k "$SPARKLE_ZIP" "$STAGE/sparkle"
+fi
 # Same linker flags as scripts/appstore.sh, so every edition records the same
 # SDK version and gets the same system behaviour and look.
 FLAGS=(-c "$CONFIGURATION" --scratch-path "$SCRATCH")
@@ -106,9 +134,18 @@ if [[ "$CONFIGURATION" == release ]]; then
   # Drop local symbol tables (about 60% of the binary); global symbols stay for crash logs.
   strip -x "$APP/Contents/MacOS/Notchako"
 fi
-cp Configuration/Direct-Info.plist "$APP/Contents/Info.plist"
+cp "$INFO" "$APP/Contents/Info.plist"
 cp Support/AppIcon.icns "$APP/Contents/Resources/"
 cp Support/AppStore/PrivacyInfo.xcprivacy "$APP/Contents/Resources/"
+if (( UPDATER )); then
+  mkdir -p "$APP/Contents/Frameworks"
+  SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+  ditto "$STAGE/sparkle/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$SPARKLE"
+  # Direct is not sandboxed; Sparkle documents that these services can be
+  # removed. Do not add unnecessary nested services or relax the app policy.
+  rm -rf "$SPARKLE/Versions/B/XPCServices" "$SPARKLE/XPCServices"
+  python3 Distribution/sparkle_policy.py verify-tree "$SPARKLE"
+fi
 xattr -cr "$APP"
 # The app group needs the Team ID, so it goes into a copy, never the file in the repository.
 ENTITLEMENTS="$STAGE/Direct.entitlements"
@@ -119,6 +156,13 @@ if [[ -n "$TEAM" ]]; then
 fi
 SIGN=(--force --options runtime --sign "$IDENTITY")
 [[ "$IDENTITY" == "-" ]] || SIGN+=(--timestamp)
+if (( UPDATER )); then
+  # Sign only the explicitly reviewed upstream nested components, inside-out.
+  # No --deep signing; never copy host entitlements onto a helper.
+  codesign "${SIGN[@]}" "$SPARKLE/Versions/B/Autoupdate"
+  codesign "${SIGN[@]}" "$SPARKLE/Versions/B/Updater.app"
+  codesign "${SIGN[@]}" "$SPARKLE"
+fi
 codesign "${SIGN[@]}" --entitlements "$ENTITLEMENTS" "$APP"
 VERIFY=()
 if [[ "$CONFIGURATION" == debug ]]; then VERIFY=(--debug); elif [[ -n "$TEAM" && "$NATIVE" == 0 ]]; then VERIFY=(--release "$TEAM"); fi

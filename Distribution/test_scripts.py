@@ -31,7 +31,8 @@ COMPANIONS_PRIVACY = "Support/AppStore-Companions/PrivacyInfo.xcprivacy"
 # Extra linker flags that would change the recorded SDK version; no script may use them.
 SDK_FLAG = "-Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc \"$SDK\""
 SIGNING_VARIABLES = {"DIRECT_SIGN_IDENTITY", "APPSTORE_COMPANIONS_SIGN_IDENTITY", "TEAM_ID", "NOTCHAKO_BUILD_ROOT",
-                     "APP_IDENTITY", "INSTALLER_IDENTITY", "PROFILE", "API_KEY", "API_ISSUER"}
+                     "APP_IDENTITY", "INSTALLER_IDENTITY", "PROFILE", "API_KEY", "API_ISSUER",
+                     "NOTCHAKO_DIRECT_UPDATER_INFO_PLIST", "NOTCHAKO_UPDATE_FEED_URL", "NOTCHAKO_UPDATE_PUBLIC_KEY"}
 # Placeholders used in comments; any other ten character team in an identity is a real one.
 PLACEHOLDER_TEAMS = {"ABCDE12345"}
 
@@ -96,8 +97,17 @@ class ScriptTests(unittest.TestCase):
 
     def test_direct_script_no_longer_mentions_the_adapter(self):
         source = (SCRIPTS / "direct.sh").read_text()
-        for word in ["adapter", "mediaremote", "Frameworks"]:
+        for word in ["adapter", "mediaremote"]:
             self.assertNotIn(word.lower(), source.lower())
+        self.assertIn('SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"', source)
+        self.assertIn('verify-tree "$SPARKLE"', source)
+        self.assertIn('Sparkle archive checksum mismatch', source)
+
+    def test_partial_or_nonrelease_updater_configuration_refused_before_network(self):
+        self.assertEqual(run_script("direct.sh", NOTCHAKO_UPDATE_PUBLIC_KEY="placeholder").returncode, 2)
+        self.assertEqual(run_script("direct.sh", NOTCHAKO_UPDATE_FEED_URL="https://example.invalid/appcast.xml").returncode, 2)
+        self.assertEqual(run_script("direct.sh", "--debug", NOTCHAKO_UPDATE_PUBLIC_KEY="placeholder",
+                                    NOTCHAKO_UPDATE_FEED_URL="https://example.invalid/appcast.xml").returncode, 2)
 
     def test_direct_script_adds_the_app_group_to_a_copy_only(self):
         source = (SCRIPTS / "direct.sh").read_text()

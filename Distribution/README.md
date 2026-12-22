@@ -220,7 +220,7 @@ The graph must not declare NotchWho or the extension SDK. The built bundle inspe
 
 ## Updates
 
-App Store updates remain managed by Apple. Direct currently uses manual replacement from the official website after checking release notes and signature. There is no automatic updater, appcast or update-signing key configured. Add Sparkle or an equivalent only after a separately reviewed signed-update workflow is available; no updater dependency is introduced here. Companion apps are updated on their own; Notchako never downloads, installs or updates them.
+App Store updates remain managed by Apple. Signed Direct releases can opt into the pinned, independently verified Sparkle updater and signed appcast described in [Direct updater](Direct-Updater.md). Unconfigured builds retain manual replacement; automatic checks are opt-in and installation requires the user’s choice. Companion apps remain independently distributed and updated.
 
 ## Release gates
 

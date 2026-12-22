@@ -20,7 +20,7 @@ VARIANTS = [LEGACY, APPSTORE, COMPANIONS, DIRECT]
 EXTENSION_HOSTS = [COMPANIONS, DIRECT]
 
 KIT_ENVIRONMENT = ["NOTCHAKO_APPSTORE_COMPANIONS", "NOTCHAKO_EXTENSIONKIT_PATH",
-                   "NOTCHAKO_EXTENSIONKIT_URL", "NOTCHAKO_EXTENSIONKIT_REVISION"]
+                   "NOTCHAKO_EXTENSIONKIT_URL", "NOTCHAKO_EXTENSIONKIT_REVISION", "NOTCHAKO_DIRECT_UPDATER_INFO_PLIST"]
 
 
 def environment(variant, **extra):
@@ -173,14 +173,43 @@ class DistributionConfigurationTests(unittest.TestCase):
         built_in = {"AudioLevelTap.swift", "NowPlayingAdapter.swift"}
         notchwho = {"ExtensionHost/NotchWho", "UI/ExtensionActivities/NotchWho"}
         expected = {
-            LEGACY: host_only,
-            APPSTORE: host_only,
-            COMPANIONS: built_in | notchwho,
+            LEGACY: host_only | {"Update"},
+            APPSTORE: host_only | {"Update"},
+            COMPANIONS: built_in | notchwho | {"Update"},
             DIRECT: built_in,
         }
         for variant, excluded in expected.items():
             with self.subTest(variant=variant):
                 self.assertEqual(set(graph(variant)["Notchako"]["exclude"]), excluded)
+
+    def test_updater_binary_is_absent_without_explicit_configuration(self):
+        for variant in VARIANTS:
+            with self.subTest(variant=variant):
+                targets = graph(variant)
+                self.assertNotIn("Sparkle", targets)
+                self.assertNotIn("DIRECT_UPDATER", defines(targets["Notchako"]))
+
+    def test_prepared_direct_updater_graph_does_not_leak_to_store(self):
+        # Synthetic public-only values for manifest inspection; no dependency fetch
+        # or private key is needed for swift package dump-package.
+        import base64
+        from sparkle_policy import configured_info, ALLOWED_FEEDS, SPARKLE_SHA256, SPARKLE_URL
+        with tempfile.TemporaryDirectory() as tmp:
+            prepared = Path(tmp) / "Direct-Info.plist"
+            prepared.write_bytes(plistlib.dumps(configured_info(
+                plist("Configuration/Direct-Info.plist"), sorted(ALLOWED_FEEDS)[0],
+                base64.b64encode(bytes([1]) * 32).decode())))
+            extra = {"NOTCHAKO_DIRECT_UPDATER_INFO_PLIST": str(prepared)}
+            targets = graph(DIRECT, **extra)
+            self.assertEqual(targets["Sparkle"]["url"], SPARKLE_URL)
+            self.assertEqual(targets["Sparkle"]["checksum"], SPARKLE_SHA256)
+            self.assertIn("DIRECT_UPDATER", defines(targets["Notchako"]))
+            flags = linker_flags(targets["Notchako"])
+            self.assertEqual(flags[flags.index("__info_plist") + 2], str(prepared))
+            for variant in (LEGACY, APPSTORE, COMPANIONS):
+                disabled = graph(variant, **extra)
+                self.assertNotIn("Sparkle", disabled)
+                self.assertNotIn("DIRECT_UPDATER", defines(disabled["Notchako"]))
 
     def test_each_variant_embeds_its_own_info_plist(self):
         expected = {

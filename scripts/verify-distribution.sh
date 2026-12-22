@@ -32,6 +32,13 @@ INFO="$APP/Contents/Info.plist"
 [[ -f "$INFO" && ! -L "$INFO" ]] || fail "Missing or linked Info.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO")" == "$EXPECTED" ]] || fail "Wrong bundle identifier"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$INFO")" == Notchako ]] || fail "Wrong CFBundleExecutable"
+
+UPDATER="$(python3 Distribution/sparkle_policy.py state "$INFO" "$EDITION")" || fail "Unsafe updater metadata"
+SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
+if [[ "$UPDATER" == enabled ]]; then
+  [[ "$MODE" == release && -n "$EXPECTED_TEAM" ]] || fail "Updater requires explicit verified Developer ID release team"
+  python3 Distribution/sparkle_policy.py verify-tree "$SPARKLE" || fail "Unexpected Sparkle framework inventory"
+fi
 codesign --verify --deep --strict --all-architectures "$APP"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -96,27 +103,78 @@ if section("__notch_edition").strip()!=sys.argv[3].encode(): sys.exit("Wrong com
 if section("__notch_build").strip()!=sys.argv[4].encode(): sys.exit("Wrong compiled configuration marker")
 PY2
 done
-# This app has one executable and no nested frameworks/helpers. Reject unexpected
-# symlinks or Mach-O files; all scanner failures are fatal, not a clean result.
+# A plain edition has only its main executable. An enabled Direct updater
+# has exactly the checksum-verified Sparkle 2.11.0 framework allowlist already
+# checked above, including only its internal framework symlinks.
 (cd "$APP" && find . -print) > "$TMP/files.txt"
-find "$APP" -type l -print > "$TMP/links.txt"
-[[ ! -s "$TMP/links.txt" ]] || fail "Unexpected symlink in bundle"
+find "$APP" -type l -print0 > "$TMP/links.txt"
+while IFS= read -r -d '' LINK; do
+  [[ "$UPDATER" == enabled && "$LINK" == "$SPARKLE/"* ]] || fail "Unexpected symlink in bundle"
+done < "$TMP/links.txt"
 find "$APP" -type f -print0 > "$TMP/filepaths"
 : > "$TMP/symbols.txt"; : > "$TMP/strings.txt"; : > "$TMP/libraries.txt"
 found=0
+NESTED=0
 while IFS= read -r -d '' FILE; do
   DESCRIPTION="$(file -b "$FILE")" || fail "Cannot classify bundle file"
   if [[ "$DESCRIPTION" == *Mach-O* ]]; then
-    [[ "$FILE" == "$BIN" ]] || fail "Unexpected nested Mach-O"
-    found=1
-    for ARCH in $ARCHS; do
-      otool -arch "$ARCH" -L "$FILE" >> "$TMP/libraries.txt" || fail "Cannot inspect linked libraries"
-      nm -arch "$ARCH" "$FILE" >> "$TMP/symbols.txt" || fail "Cannot inspect symbols"
-    done
-    strings -a "$FILE" >> "$TMP/strings.txt" || fail "Cannot inspect executable strings"
+    if [[ "$FILE" == "$BIN" ]]; then
+      found=1
+    elif [[ "$UPDATER" == enabled ]]; then
+      case "$FILE" in
+        "$SPARKLE/Versions/B/Sparkle"|"$SPARKLE/Versions/B/Autoupdate"|"$SPARKLE/Versions/B/Updater.app/Contents/MacOS/Updater")
+          NESTED=$((NESTED + 1));;
+        *) fail "Unexpected nested Mach-O";;
+      esac
+      [[ "$(lipo -archs "$FILE" | tr ' ' '\n' | sort | tr '\n' ' ')" == "arm64 x86_64 " ]] || fail "Sparkle component must be universal"
+    else
+      fail "Unexpected nested Mach-O"
+    fi
+    # The host retains all edition isolation scans. The official pinned updater
+    # resource code is verified separately under its precise signature policy.
+    if [[ "$FILE" == "$BIN" ]]; then
+      for ARCH in $ARCHS; do
+        otool -arch "$ARCH" -L "$FILE" >> "$TMP/libraries.txt" || fail "Cannot inspect linked libraries"
+        nm -arch "$ARCH" "$FILE" >> "$TMP/symbols.txt" || fail "Cannot inspect symbols"
+      done
+      strings -a "$FILE" >> "$TMP/strings.txt" || fail "Cannot inspect executable strings"
+    fi
   fi
 done < "$TMP/filepaths"
 (( found )) || fail "Main executable is not Mach-O"
+if [[ "$UPDATER" == enabled ]]; then
+  [[ "$NESTED" == 3 ]] || fail "Missing approved Sparkle executable"
+  for ARCH in $ARCHS; do
+    otool -arch "$ARCH" -L "$BIN" > "$TMP/updater-libraries" || fail "Cannot inspect updater links"
+    grep -Fq '@rpath/Sparkle.framework/Versions/B/Sparkle' "$TMP/updater-libraries" || fail "Sparkle updater is not linked"
+    otool -arch "$ARCH" -l "$BIN" > "$TMP/updater-loadcommands" || fail "Cannot inspect updater rpath"
+    grep -Fq '@executable_path/../Frameworks' "$TMP/updater-loadcommands" || fail "Missing bundle framework rpath"
+  done
+  for CODE in "$SPARKLE" "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app"; do
+    codesign --verify --strict --all-architectures "$CODE"
+    codesign -v -R="anchor apple generic and certificate leaf[subject.OU] = \"$EXPECTED_TEAM\"" "$CODE"
+    for ARCH in $ARCHS; do
+      codesign -d --arch "$ARCH" --verbose=4 --entitlements :- "$CODE" > "$TMP/child-entitlements" 2> "$TMP/child-signature" || fail "Cannot inspect updater signature"
+      grep -q 'flags=.*runtime' "$TMP/child-signature" || fail "Updater Hardened Runtime is missing"
+      grep -Fxq "TeamIdentifier=$EXPECTED_TEAM" "$TMP/child-signature" || fail "Updater signature belongs to a different team"
+      grep -q '^Authority=Developer ID Application:' "$TMP/child-signature" || fail "Developer ID required for updater"
+      grep -q '^Timestamp=.' "$TMP/child-signature" || fail "Updater signing timestamp missing"
+      python3 - "$TMP/child-entitlements" "$CODE" <<'PY2' || fail "Unexpected updater entitlement"
+import pathlib,plistlib,sys
+data=pathlib.Path(sys.argv[1]).read_bytes()
+actual=plistlib.loads(data) if data else {}
+# The pinned upstream Autoupdate binary may carry only this harmless identifier.
+allowed=[{}]
+if sys.argv[2].endswith("/Autoupdate"):
+    allowed.append({"com.apple.application-identifier":"org.sparkle-project.Sparkle.Autoupdate"})
+if actual not in allowed: sys.exit("Sparkle helper entitlement outside policy")
+PY2
+    done
+  done
+else
+  [[ ! -e "$SPARKLE" && ! -L "$SPARKLE" ]] || fail "Sparkle must not be bundled without approved Direct updater configuration"
+  if grep -q '/Sparkle.framework/' "$TMP/libraries.txt"; then fail "Sparkle linked outside approved Direct updater"; fi
+fi
 # All editions carry the reviewed manifest. Compare semantic plist values, not
 # only the presence of reason codes; required-reason coverage is also scanned below.
 cmp -s "$APP/Contents/Resources/PrivacyInfo.xcprivacy" "$PRIVACY" || fail "Privacy manifest is not the reviewed edition file"

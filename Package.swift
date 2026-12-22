@@ -30,8 +30,26 @@ let extensionHost = direct || appStoreCompanions
 // Direct knows NotchWho (its mascot, client and contract).
 let notchWhoExtension = direct
 
+// A signed Direct updater is opt-in at packaging time. No Sparkle target or
+// update-feed configuration exists in the legacy and App Store graphs.
+let directUpdaterPlist = direct ? environment["NOTCHAKO_DIRECT_UPDATER_INFO_PLIST"].flatMap { $0.isEmpty ? nil : $0 } : nil
+let directUpdater = directUpdaterPlist != nil
+if let path = directUpdaterPlist {
+    precondition(path.hasPrefix("/") && FileManager.default.fileExists(atPath: path),
+                 "Direct updater requires an absolute, prepared Info.plist")
+}
+let updateTargets: [Target] = directUpdater ? [
+    .binaryTarget(name: "Sparkle",
+                  url: "https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-for-Swift-Package-Manager.zip",
+                  checksum: "f5328479d1cc4474e22ee872b4bba05f1db736490aedf9edfa50cf07f98a6c15")
+] : []
+let updateProducts: [Target.Dependency] = directUpdater ? [.target(name: "Sparkle")] : []
+let updateLinkerSettings: [LinkerSetting] = directUpdater ? [
+    .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])
+] : []
+
 let infoPlist = direct
-    ? configuration.appendingPathComponent("Direct-Info.plist").path
+    ? (directUpdaterPlist ?? configuration.appendingPathComponent("Direct-Info.plist").path)
     : appStoreCompanions
         ? configuration.appendingPathComponent("AppStore-Companions-Info.plist").path
         : support.appendingPathComponent("Info.plist").path
@@ -39,6 +57,7 @@ let editionSettings: [SwiftSetting] =
     (appStore ? [.define("APPSTORE"), .define("APP_STORE")] : direct ? [.define("DIRECT_DISTRIBUTION")] : [])
     + (extensionHost ? [.define("EXTENSION_HOST")] : [])
     + (notchWhoExtension ? [.define("NOTCHWHO_EXTENSION")] : [])
+    + (directUpdater ? [.define("DIRECT_UPDATER")] : [])
 let markers = configuration.appendingPathComponent("BuildMarkers")
 let editionMarker = markers.appendingPathComponent((appStoreCompanions ? "appstore-companions" : edition) + ".txt").path
 let logo = support.appendingPathComponent("Logo-256.png").path
@@ -82,6 +101,7 @@ if extensionHost {
 let extensionHostOnly = ["ExtensionHost", "UI/ExtensionActivities", "Settings/Extensions"]
 let notchWhoOnly = ["ExtensionHost/NotchWho", "UI/ExtensionActivities/NotchWho"]
 let builtInOnly = ["AudioLevelTap.swift", "NowPlayingAdapter.swift"]
+let updaterSources = direct ? [] : ["Update"]
 
 let package = Package(
     name: "Notchako",
@@ -95,8 +115,8 @@ let package = Package(
         .target(name: "FluidMotion"),
         .executableTarget(
             name: "Notchako",
-            dependencies: ["FluidMotion"] + kitProducts,
-            exclude: extensionHost ? builtInOnly + (notchWhoExtension ? [] : notchWhoOnly) : extensionHostOnly,
+            dependencies: ["FluidMotion"] + kitProducts + updateProducts,
+            exclude: (extensionHost ? builtInOnly + (notchWhoExtension ? [] : notchWhoOnly) : extensionHostOnly) + updaterSources,
             swiftSettings: editionSettings + [.unsafeFlags(["-Osize"], .when(configuration: .release))],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                                            "-Xlinker", "__info_plist", "-Xlinker", infoPlist,
@@ -115,10 +135,10 @@ let package = Package(
                                            markers.appendingPathComponent("release.txt").path], .when(configuration: .release)),
                              .unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                                            "-Xlinker", "__notch_build", "-Xlinker",
-                                           markers.appendingPathComponent("debug.txt").path], .when(configuration: .debug))]
+                                           markers.appendingPathComponent("debug.txt").path], .when(configuration: .debug))] + updateLinkerSettings
         ),
         .testTarget(name: "FluidMotionTests", dependencies: ["FluidMotion"]),
-        .testTarget(name: "NotchakoTests", dependencies: ["Notchako"] + kitProducts, swiftSettings: editionSettings),
-    ],
+        .testTarget(name: "NotchakoTests", dependencies: ["Notchako"] + kitProducts + updateProducts, swiftSettings: editionSettings),
+    ] + updateTargets,
     swiftLanguageModes: [.v5]
 )

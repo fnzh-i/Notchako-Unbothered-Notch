@@ -357,6 +357,9 @@ private struct AboutPane: View {
                 }
             }
             .padding(.top, 6)
+            #if DIRECT_UPDATER
+            DirectUpdateSettings().padding(.top, 6)
+            #endif
             PrivacyCard().padding(.top, 6)
             NotakoNote().padding(.top, 8)
         }
@@ -366,6 +369,13 @@ private struct AboutPane: View {
 
 /// Local first: what Notchako does (and doesn't do) with your stuff.
 private struct PrivacyCard: View {
+    private var privacyDescription: String {
+        #if DIRECT_UPDATER
+        "Your shelf, notes, layouts and settings stay on this Mac. No accounts or tracking. Update checks contact GitHub when enabled or requested; no system profiling."
+        #else
+        "Your shelf, notes, layouts and settings stay on this Mac. No accounts, no tracking, and no data is ever collected or sent anywhere."
+        #endif
+    }
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "lock.shield.fill")
@@ -374,7 +384,7 @@ private struct PrivacyCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Local first and private")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
-                Text("Your shelf, notes, layouts and settings stay on this Mac. No accounts, no tracking, and no data is ever collected or sent anywhere.")
+                Text(privacyDescription)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.white.opacity(0.55))
                     .fixedSize(horizontal: false, vertical: true)
