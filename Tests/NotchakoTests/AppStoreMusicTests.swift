@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import CoreServices
+import os
 import Testing
 @testable import Notchako
 
@@ -26,21 +27,25 @@ import Testing
     }
 
     @MainActor @Test func stoppedPermissionPreflightDoesNotRequestConsent() async {
-        let began = DispatchSemaphore(value: 0)
+        let began = OSAllocatedUnfairLock(initialState: false)
         let finish = DispatchSemaphore(value: 0)
-        let asked = DispatchSemaphore(value: 0)
+        let asked = OSAllocatedUnfairLock(initialState: false)
         let source = ScriptedNowPlaying { _, ask in
-            if ask { asked.signal(); return noErr }
-            began.signal()
+            if ask { asked.withLock { $0 = true }; return noErr }
+            began.withLock { $0 = true }
             _ = finish.wait(timeout: .now() + 2)
             return OSStatus(errAEEventWouldRequireUserConsent)
         }
         #expect(!source.canAsk(.spotify))
-        #expect(began.wait(timeout: .now() + 1) == .success)
+        for _ in 0..<100 {
+            if began.withLock({ $0 }) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(began.withLock { $0 })
         source.stop()
         finish.signal()
         try? await Task.sleep(for: .milliseconds(150))
-        #expect(asked.wait(timeout: .now()) == .timedOut)
+        #expect(asked.withLock { !$0 })
     }
 
     private func fields(_ parts: String...) -> String { parts.joined(separator: "\u{1F}") }
