@@ -1,3 +1,36 @@
+# Isolate owner-only App Store release tooling and harden edition selection
+
+## Summary
+
+Separate public, reproducible Notchako builds from account-owned release operations. The public Store script builds and verifies the standalone sandboxed edition only; it rejects arguments, never loads private release configuration, never changes the build number, and never uploads or submits. Account-specific release operations and detailed listing/review drafts are maintained locally outside tracked source.
+
+## Root cause
+
+The previous build script combined public packaging with private upload automation, implicitly loading local release configuration. The Store and Direct invocations could also inherit a companion switch from another edition. SwiftPM manifest inspection reproduced an extra extension dependency in the contaminated Store graph.
+
+## Changes
+
+- Ignore owner-only release files and additional signing-key patterns.
+- Keep public build-only packaging, explicit signing and local ad-hoc testing; verify before package creation or copy.
+- Pin Store, Direct and legacy build entry points to the intended edition.
+- Keep the separate Store companion candidate local-only, Browser Live Audio levels only; NotchWho and private API functionality remain Direct-only. Signed QA and App Review acceptance gate any Store promotion.
+- Replace detailed public distribution instructions with build documentation. Preserve accurate review disclosures in the owner-managed process.
+- Add tests for ignored private files, rejected upload arguments, config non-loading, inherited switch isolation and unchanged shipped security metadata.
+
+## Verification
+
+- 53 packaging/configuration tests passed; existing ad-hoc Store validation archive passed identity, signature and distribution isolation checks.
+- Shell syntax, Git diff checks and independent read-only review passed.
+- Ignored owner files are not tracked. No signing-key or provisioning-profile filenames were found in checked tracked history. This is not a comprehensive historical secret scan.
+- No fresh production signing, notarization, App Store Connect access, upload, deployment or review submission. Owner upload wrapper is syntax-checked, not live-tested.
+- Application source, bundle IDs, version/build, Store entitlements/privacy manifests and the separate extension repository are unchanged.
+
+Git ignore rules prevent accidental tracking, not access-control bypass or history erasure. Older public workflow docs remain in Git history. Actual signing keys and Apple account permissions protect releases. If the private release command fails after incrementing the build number, the owner must review the local increment before a retry.
+
+---
+
+## Previous report (historical)
+
 # Add isolated Direct Edition and experimental NotchWho foundation
 
 Notchako now has independent App Store and Direct build graphs, real Xcode compilation schemes, Direct packaging/inspection tooling, and a disabled-by-default NotchWho camera-quality experiment. Existing App Store identity, sandbox entitlements, permission messages and signing/upload flow are preserved.

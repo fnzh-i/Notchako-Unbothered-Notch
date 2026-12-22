@@ -22,10 +22,8 @@ EDITIONS = {
     "appstore-companions": ("AppStore-Companions", "Notchako-AppStore-Companions"),
     "direct": ("Direct", "Notchako-Direct"),
 }
-# The shipped release paths must not change while the companion variants are built.
-UNCHANGED = ["scripts/appstore.sh", "scripts/bundle.sh"]
-# Everything the shipped App Store app is made from; the variant keeps its own copies.
-UNCHANGED_FOLDERS = ["Support/AppStore"]
+# The shipped security metadata must stay unchanged in this refactor.
+UNCHANGED = ["Support/AppStore/Notchako.entitlements", "Support/AppStore/PrivacyInfo.xcprivacy"]
 SHIPPED_PRIVACY = "Support/AppStore/PrivacyInfo.xcprivacy"
 COMPANIONS_PRIVACY = "Support/AppStore-Companions/PrivacyInfo.xcprivacy"
 # Extra linker flags that would change the recorded SDK version; no script may use them.
@@ -104,7 +102,7 @@ class ScriptTests(unittest.TestCase):
             if "Configuration/Direct.entitlements" in line and not line.lstrip().startswith("#"):
                 self.assertTrue(line.lstrip().startswith("cp "), line)
 
-    def test_shipped_release_scripts_match_the_last_commit(self):
+    def test_shipped_security_metadata_matches_the_last_commit(self):
         for path in UNCHANGED:
             with self.subTest(path=path):
                 committed = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"], capture_output=True)
@@ -112,20 +110,48 @@ class ScriptTests(unittest.TestCase):
                     self.skipTest("git history is not available")
                 self.assertEqual((ROOT / path).read_bytes(), committed.stdout)
 
-    def test_shipped_app_store_files_match_the_last_commit(self):
-        for folder in UNCHANGED_FOLDERS:
-            listed = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", "HEAD", folder],
-                                    capture_output=True, text=True)
-            if listed.returncode != 0 or not listed.stdout.strip():
-                self.skipTest("git history is not available")
-            committed = set(listed.stdout.split())
-            present = {str(path.relative_to(ROOT)) for path in (ROOT / folder).rglob("*")
-                       if path.is_file() and path.name != ".DS_Store"}
-            self.assertEqual(present, committed, folder)
-            for path in sorted(committed):
-                with self.subTest(path=path):
-                    blob = subprocess.run(["git", "-C", str(ROOT), "show", f"HEAD:{path}"], capture_output=True)
-                    self.assertEqual((ROOT / path).read_bytes(), blob.stdout)
+    def test_public_appstore_is_build_only(self):
+        source = (SCRIPTS / "appstore.sh").read_text()
+        for token in ["altool", "notarytool", "--upload", "API_KEY", "API_ISSUER",
+                      "notchako.env", "source ", "Set :CFBundleVersion"]:
+            self.assertNotIn(token, source)
+        self.assertEqual(source.count("NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=0 swift build"), 2)
+        self.assertEqual(source.count('scripts/verify-distribution.sh appstore "$APP"'), 2)
+        self.assertLess(source.index('scripts/verify-distribution.sh appstore "$APP"'), source.index("productbuild"))
+        for arg in ["--upload", "--help", "unexpected"]:
+            result = subprocess.run(["bash", str(SCRIPTS / "appstore.sh"), arg],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+
+    def test_build_selection_cannot_inherit_wrong_edition(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_swift = root / "swift"
+            fake_swift.write_text('#!/bin/bash\nprintf "%s:%s\\n" "$NOTCHAKO_EDITION" "$NOTCHAKO_APPSTORE_COMPANIONS"\nexit 73\n')
+            fake_swift.chmod(0o700)
+            (root / ".appstoreconnect").mkdir()
+            # If the public script ever sources the owner's config, this stops before fake swift.
+            (root / ".appstoreconnect" / "notchako.env").write_text("exit 98\n")
+            env = {k: v for k, v in os.environ.items()
+                   if k not in SIGNING_VARIABLES | {"APP_IDENTITY", "INSTALLER_IDENTITY", "PROFILE", "API_KEY", "API_ISSUER"}}
+            env.update(HOME=directory, PATH=f"{directory}:{os.environ['PATH']}",
+                       NOTCHAKO_EDITION="direct", NOTCHAKO_APPSTORE_COMPANIONS="1")
+            for filename, expected in [("appstore.sh", "appstore:0"), ("bundle.sh", "legacy:0")]:
+                with self.subTest(filename=filename):
+                    result = subprocess.run(["bash", str(SCRIPTS / filename)], cwd=ROOT, env=env,
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
+                    self.assertIn(expected, result.stdout)
+            self.assertEqual((SCRIPTS / "direct.sh").read_text().count(
+                "NOTCHAKO_EDITION=direct NOTCHAKO_APPSTORE_COMPANIONS=0 swift build"), 2)
+
+    def test_private_release_directory_is_ignored(self):
+        for path in [".release-private/app-store/release.sh", ".release-private/app-store/README.md",
+                     "notchako.env", "arbitrary-name.p8"]:
+            result = subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT)
+            self.assertEqual(result.returncode, 0, path)
+        tracked = subprocess.check_output(["git", "ls-files", ".release-private"], cwd=ROOT, text=True)
+        self.assertEqual(tracked.strip(), "")
 
     def test_companions_script_never_uploads(self):
         source = (SCRIPTS / "appstore-companions.sh").read_text()

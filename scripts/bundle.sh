@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release
+NOTCHAKO_EDITION=legacy NOTCHAKO_APPSTORE_COMPANIONS=0 swift build -c release
 # The small helper that reads "Now Playing" (Spotify, Music, browsers...).
 scripts/build-adapter.sh
 

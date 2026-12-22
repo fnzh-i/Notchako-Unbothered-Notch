@@ -1,12 +1,12 @@
 # Notchako editions and local release procedure
 
-Existing Mac App Store identity, sandbox entitlements and upload workflow remain authoritative in `Support/AppStore/README.md` and `scripts/appstore.sh`. Never submit any edition without release authorization.
+Existing Mac App Store identity, sandbox entitlements and local packaging remain authoritative in `Support/AppStore/README.md` and `scripts/appstore.sh`. Public packaging has no upload path. Account-specific release and submission are owner-managed outside tracked source. Never submit any edition without release authorization.
 
 | Entry point | Graph / identity | Output |
 | --- | --- | --- |
 | `swift build` / `scripts/bundle.sh` | Historical non-store build, unchanged identity and behavior | Existing development output |
 | `NOTCHAKO_EDITION=appstore swift build` | `APPSTORE` + `APP_STORE`; no NotchWho target or dependency, no extension code | SwiftPM executable |
-| `scripts/appstore.sh` | Forces the App Store graph, retaining original signing, sandbox and upload options | Existing `build/AppStore` app/package |
+| `scripts/appstore.sh` | Forces the App Store graph, retaining original signing and sandbox; builds only, never uploads | Existing `build/AppStore` app/package |
 | `NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1 swift build` | App Store variant that talks to companion apps (`EXTENSION_HOST`); no audio tap of its own | SwiftPM executable |
 | `scripts/appstore-companions.sh` | That variant, sandboxed, with its own privacy manifest; ad-hoc signed, or team signed with the app group; never uploads | `build/AppStore-Companions/Notchako.app` |
 | `NOTCHAKO_EDITION=direct swift build` | `DIRECT_DISTRIBUTION` + `EXTENSION_HOST` + `NOTCHWHO_EXTENSION`; talks to companion apps | SwiftPM executable |
@@ -116,7 +116,7 @@ scripts/verify-distribution.sh appstore-companions build/AppStore-Companions/Not
 
 `scripts/appstore-companions.sh [--native]` builds `NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=1` in the release configuration (universal unless `--native`), with `Configuration/AppStore-Companions-Info.plist` (bundle identifier `dev.fnsh.notchako`). It assembles the app outside synced folders, runs `strip -x` on the executable (local symbols only, as `scripts/direct.sh` does), copies the variant's own privacy manifest, signs the app with Hardened Runtime and `Configuration/AppStore-Companions.entitlements` (sandbox on, no audio input), runs `verify-distribution.sh appstore-companions`, and copies the app to `build/AppStore-Companions/Notchako.app`. It stops before building when the SDK is missing, like `scripts/direct.sh`.
 
-It never uploads anything and has no upload option. It embeds no provisioning profile, makes no installer package and asks for no secure timestamp. Submitting this variant needs App Review to accept the companion integration first; until then the App Store release path stays `scripts/appstore.sh`, which is unchanged.
+It never uploads anything and has no upload option. It embeds no provisioning profile, makes no installer package and asks for no secure timestamp. Submitting this variant needs App Review to accept the companion integration first; until then the existing standalone App Store package continues to be built by `scripts/appstore.sh`; upload is owner-managed.
 
 Options and settings of `scripts/appstore-companions.sh`:
 
@@ -178,7 +178,7 @@ A read-only inspection of an app that is already built: it never signs, uploads 
 - `direct`: Hardened Runtime; no `get-task-allow`; no audio input entitlement and no `NSAudioCaptureUsageDescription`; no MediaRemote files or adapter symbols; no model files; no Vision, Core ML or LocalAuthentication linkage (CryptoKit is allowed: the SDK hashes companion bundle files with SHA-256 to notice when one changes); no system audio tap reference;
 - both extension hosts: at most one app group, matching `<10 characters>.dev.fnsh.notchako`; with a team signature it must be that team's group, and a team-signed build of either host must have it.
 
-`scripts/direct.sh` and `scripts/appstore-companions.sh` run it themselves. `python3 Distribution/test_scripts.py` checks the scripts' options, refusals and invariants without building Notchako. It also checks that `scripts/appstore.sh`, `scripts/bundle.sh` and every file in `Support/AppStore/` match the last commit, and it runs the verifier on a tiny stand-in app that it compiles and signs ad-hoc in a temporary folder: with the variant's manifest it passes, and it is refused with the shipped manifest, with a wrong app group, and with an undeclared required-reason API.
+All three distribution packaging scripts run it themselves. `python3 Distribution/test_scripts.py` checks the scripts' options, refusals and invariants without building Notchako. It also checks explicit edition selection, build-only public packaging, unchanged shipped entitlements and privacy manifest, and it runs the verifier on a tiny stand-in app that it compiles and signs ad-hoc in a temporary folder: with the variant's manifest it passes, and it is refused with the shipped manifest, with a wrong app group, and with an undeclared required-reason API.
 
 ## NotchWho
 
@@ -214,7 +214,7 @@ scripts/verify-distribution.sh appstore build/AppStore/Notchako.app
 python3 Distribution/test_configuration.py
 ```
 
-For the local validation artifact produced during this task, use `build/AppStore-Validation/Notchako-AppStore-Validation.zip`, extract it into a fresh nonsynced temporary directory with `ditto -x -k`, and run the same inspector against the extracted `Notchako.app`. The validation ZIP is ad-hoc signed and is not an App Store submission package. The existing release script remains unchanged except for selecting the App Store graph.
+For the local validation artifact produced during this task, use `build/AppStore-Validation/Notchako-AppStore-Validation.zip`, extract it into a fresh nonsynced temporary directory with `ditto -x -k`, and run the same inspector against the extracted `Notchako.app`. The validation ZIP is ad-hoc signed and is not an App Store submission package. The public Store builder explicitly selects the standalone graph and verifies the bundle; upload is owner-managed.
 
 The graph must not declare NotchWho or the extension SDK. The built bundle inspection validates signature, sandbox, bundle identity, every architecture's embedded identity, absence of model/helper resources, absence of NotchWho/model/private-helper symbols and strings, and absence of extension code. Camera entitlement remains necessary for the pre-existing Mirror feature. Inspection is a local regression check and does not replace App Review.
 

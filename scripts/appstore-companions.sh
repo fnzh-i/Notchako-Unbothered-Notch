@@ -5,7 +5,7 @@
 #
 # It never uploads anything and has no upload option. Releasing this variant
 # needs App Review to accept the companion integration first; until then the
-# App Store release path stays scripts/appstore.sh, which is unchanged.
+# standalone App Store packaging stays scripts/appstore.sh (build only).
 #
 #   scripts/appstore-companions.sh [--native]
 #   → build/AppStore-Companions/Notchako.app, sandboxed and signed just for this Mac

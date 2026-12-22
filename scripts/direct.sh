@@ -79,8 +79,8 @@ APP="$STAGE/Notchako Direct.app"
 # SDK version and gets the same system behaviour and look.
 FLAGS=(-c "$CONFIGURATION" --scratch-path "$SCRATCH")
 if (( ! NATIVE )); then FLAGS+=(--arch arm64 --arch x86_64); fi
-NOTCHAKO_EDITION=direct swift build "${FLAGS[@]}"
-BIN="$(NOTCHAKO_EDITION=direct swift build "${FLAGS[@]}" --show-bin-path)/Notchako"
+NOTCHAKO_EDITION=direct NOTCHAKO_APPSTORE_COMPANIONS=0 swift build "${FLAGS[@]}"
+BIN="$(NOTCHAKO_EDITION=direct NOTCHAKO_APPSTORE_COMPANIONS=0 swift build "${FLAGS[@]}" --show-bin-path)/Notchako"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Notchako"
