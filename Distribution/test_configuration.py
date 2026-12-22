@@ -229,7 +229,7 @@ class DistributionConfigurationTests(unittest.TestCase):
         source = (ROOT / "scripts/appstore.sh").read_text()
         for line in source.splitlines():
             if 'swift build "${FLAGS[@]}"' in line:
-                self.assertIn("NOTCHAKO_EDITION=appstore swift build", line)
+                self.assertIn("NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=0 swift build", line)
 
 
 if __name__ == "__main__":

@@ -35,3 +35,9 @@ build/
 *.cer
 *.certSigningRequest
 AuthKey_*.p8
+
+# Owner-only release tooling and metadata (never commit)
+/.release-private/
+notchako.env
+*.p8
+*.pfx

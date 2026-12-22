@@ -160,7 +160,7 @@ You can drag `build/Notchako.app` into your Applications folder. The first time 
 open build/AppStore/Notchako.app
 ```
 
-This builds the sandboxed version for the Mac App Store. It runs on Apple silicon and Intel and uses only public Apple APIs, so music comes from Apple Music and Spotify instead of every app. Run it without settings to get a test build for your own Mac. With your Apple Developer signing details, it also makes the `.pkg` to upload. See [Support/AppStore/README.md](Support/AppStore/README.md) for the full guide and the ready-to-paste App Store listing.
+This builds the sandboxed version for the Mac App Store. It runs on Apple silicon and Intel and uses only public Apple APIs, so music comes from Apple Music and Spotify instead of every app. Run it without settings to get a test build for your own Mac. The public script builds and verifies locally; account-specific distribution and submission are owner-managed outside the public repository. See [Support/AppStore/README.md](Support/AppStore/README.md) for build and edition boundaries.
 
 ### Direct and App Store with extensions
 
@@ -268,7 +268,7 @@ Vendor/
 └── mediaremote-adapter/   Now Playing helper (BSD-3 licence, see below)
 scripts/
 ├── bundle.sh              Builds Notchako.app (GitHub version)
-├── appstore.sh            Builds, signs and packages the Mac App Store version
+├── appstore.sh            Builds and verifies the Mac App Store version (no upload)
 ├── appstore-companions.sh Builds the App Store version that works with extensions (never uploads)
 ├── direct.sh              Builds and packages the Direct edition
 ├── appstore-screenshots.swift  Makes 2880×1800 App Store screenshots
