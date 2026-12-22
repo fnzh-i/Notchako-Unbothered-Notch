@@ -27,6 +27,12 @@ struct NowPlayingInfo: Equatable {
         return max(value, 0)
     }
 
+    /// Stable display identity; position, playing state and command changes do not replace artwork.
+    func sameTrack(as other: NowPlayingInfo) -> Bool {
+        title == other.title && artist == other.artist && album == other.album &&
+        bundleID == other.bundleID && appBundleID == other.appBundleID
+    }
+
     var shuffleOn: Bool { (shuffleMode ?? 1) != 1 }
     var canShuffle: Bool { shuffleMode != nil || supportedCommands.contains(6) }
     var canRepeat: Bool { repeatMode != nil || supportedCommands.contains(7) }
@@ -126,6 +132,8 @@ final class NowPlayingController {
     private(set) var appIcon: NSImage?
 
     @ObservationIgnored private let source: NowPlayingSource
+    @ObservationIgnored private var active = false
+    @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored var onChange: (() -> Void)?
 
     var isAvailable: Bool { source.isAvailable }
@@ -148,26 +156,39 @@ final class NowPlayingController {
     // MARK: Lifecycle
 
     func start() {
-        source.start { [weak self] info, artworkData in self?.apply(info, artworkData: artworkData) }
+        guard !active else { return }
+        active = true
+        generation &+= 1
+        let current = generation
+        source.start { [weak self] info, artworkData in
+            guard let self, self.active, self.generation == current else { return }
+            self.apply(info, artworkData: artworkData)
+        }
     }
 
     func stop() {
+        active = false
+        generation &+= 1
         source.stop()
-        if info != nil {
-            info = nil
-            artwork = nil
-            artworkAccent = nil
-            onChange?()
-        }
+        let changed = info != nil || artwork != nil || artworkAccent != nil || appIcon != nil
+        info = nil
+        artwork = nil
+        artworkAccent = nil
+        appIcon = nil
+        if changed { onChange?() }
     }
 
     private func apply(_ newInfo: NowPlayingInfo?, artworkData: Data?) {
         let appChanged = newInfo?.appBundleID != info?.appBundleID
+        let sameTrack = info.flatMap { previous in newInfo.map { $0.sameTrack(as: previous) } } ?? false
         info = newInfo
-        if let artworkData {
+        if newInfo == nil {
+            artwork = nil
+            artworkAccent = nil
+        } else if let artworkData {
             artwork = NSImage(data: artworkData)
             artworkAccent = artwork.flatMap(Self.accent(of:))
-        } else if newInfo == nil {
+        } else if !sameTrack {
             artwork = nil
             artworkAccent = nil
         }
@@ -207,6 +228,7 @@ final class NowPlayingController {
     func previousTrack() { source.send(.previous, current: info) }
 
     func seek(to seconds: Double) {
+        guard seconds.isFinite, seconds >= 0 else { return }
         info?.elapsed = seconds
         info?.timestamp = .now
         source.send(.seek(seconds), current: info)

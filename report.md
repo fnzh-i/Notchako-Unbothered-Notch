@@ -37,6 +37,10 @@ Embed edition and configuration markers in each Mach-O slice, check all signed s
 
 Validate complete signing inputs before compilation, profile team/identity/expiry and leaf certificate, installer signature and exact expanded payload; no fail-open quarantine pipeline. Use private stages, output locks and verified atomic archive/package copies; preserve previous artifacts on preparation failures. Require pinned SDK provenance for universal Developer ID release; preserve local validation variants. Ignore generated artifacts and key files. All four build graphs are dynamically tested through both Swift invocations; synthetic provisioning profile and lock tests cover rejection paths. Owner-only wrapper updated locally to parse rather than source configuration, require a clean reviewed commit, isolate build inputs, confirm exact version, journal upload uncertainty and restore a pre-upload increment only when unchanged. Private files remain ignored. **63 tracked regression tests and 5 private synthetic tests passed.** No real certificates, profiles, config, signing or Apple operations accessed.
 
+## Pass 3 — Clear stale music state across companion connections
+
+Direct clears its fallback display on connection, rejects old fallback callbacks and stale companion commands; the host retains shared artwork only when the actual companion artwork ID matches and clears changed artwork. The shared controller ignores callbacks from stopped sessions and clears old artwork on a track change. Scripted and legacy adapter paths also invalidate callbacks when stopped. Regression coverage includes silent connected companion, delayed prior callback, shared/changed artwork and invalid seeks. **Full four-edition Swift tests passed:** Direct 243 + 12; companion-capable Store 189 + 12; standalone Store 102 + 12; legacy 102 + 12 (684 test executions). Tests use local stand-ins; no real media playback, Apple upload, or release endorsement.
+
 ## Previous report (historical)
 
 # Add isolated Direct Edition and experimental NotchWho foundation

@@ -179,6 +179,7 @@ final class ScriptedNowPlaying: NowPlayingSource {
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var timer: Timer?
     private var shown: ScriptedTrack?
+    private var generation: UInt64 = 0
     private var scripts: [String: NSAppleScript] = [:]
     private var allowed: Set<String> = []
     private var denied: Set<String> = []
@@ -194,6 +195,7 @@ final class ScriptedNowPlaying: NowPlayingSource {
     func start(_ update: @escaping @MainActor (NowPlayingInfo?, Data?) -> Void) {
         self.update = update
         guard timer == nil else { return }
+        generation &+= 1
         let distributed = DistributedNotificationCenter.default()
         for player in ScriptedPlayer.allCases {
             let token = distributed.addObserver(forName: .init(player.changeNotification), object: nil, queue: .main) { _ in
@@ -219,6 +221,8 @@ final class ScriptedNowPlaying: NowPlayingSource {
         observers.removeAll()
         timer?.invalidate()
         timer = nil
+        update = nil
+        generation &+= 1
         shown = nil
     }
 
@@ -226,7 +230,11 @@ final class ScriptedNowPlaying: NowPlayingSource {
         guard let player = ScriptedPlayer.allCases.first(where: { $0.bundleID == current?.bundleID }),
               isRunning(player), allowed.contains(player.bundleID) else { return }
         _ = run(player.commandScript(command))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refresh() }
+        let generation = self.generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.generation == generation else { return }
+            self.refresh()
+        }
     }
 
     // MARK: Reading
@@ -263,10 +271,13 @@ final class ScriptedNowPlaying: NowPlayingSource {
         }
         guard let url = track.artworkURL else { return }
         let id = track.trackID
+        let bundle = track.info.bundleID
+        let generation = self.generation
         URLSession.shared.dataTask(with: url) { data, _, _ in
             guard let data else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self, let shown = self.shown, shown.trackID == id else { return }
+                guard let self, self.generation == generation, let shown = self.shown,
+                      shown.trackID == id, shown.info.bundleID == bundle else { return }
                 self.update?(shown.info, data)
             }
         }.resume()

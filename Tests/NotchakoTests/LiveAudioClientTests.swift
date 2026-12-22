@@ -122,6 +122,21 @@ private final class FakeSource: NowPlayingSource {
         #expect(backend.sent(NowPlayingSubscription.self, to: audio).count == 1)
     }
 
+    @Test func sharedArtworkIsReusedAndChangedArtworkIsCleared() {
+        let (host, backend, _) = connected()
+        var updates: [(NowPlayingInfo?, Data?)] = []
+        host.liveAudio.start { updates.append(($0, $1)) }
+        backend.emit(NowPlayingEvent(info: snapshot("One"), artworkID: "same"), from: audio)
+        let bytes = Data([1, 2, 3])
+        backend.emit(NowPlayingArtworkEvent(artworkID: "same", data: bytes), from: audio)
+        backend.emit(NowPlayingEvent(info: snapshot("Two"), artworkID: "same"), from: audio)
+        #expect(updates.last?.1 == bytes)
+        backend.emit(NowPlayingEvent(info: snapshot("Two"), artworkID: "new"), from: audio)
+        #expect(updates.last?.1 == Data())
+        backend.emit(NowPlayingArtworkEvent(artworkID: "same", data: bytes), from: audio)
+        #expect(updates.last?.1 == Data())
+    }
+
     @Test func artworkWithAStaleIdentifierIsIgnored() {
         let (host, backend, _) = connected()
         var updates: [(NowPlayingInfo?, Data?)] = []
@@ -210,10 +225,14 @@ private final class FakeSource: NowPlayingSource {
         source.send(.next, current: nil)
         #expect(fallback.commands == [.next])
 
+        let stale = fallback.update
         backend.connect(audio)
+        #expect(shown.last == .some(nil))
         #expect(fallback.stops == 1)
         #expect(source.supportedApps == host.liveAudio.supportedApps)
-        fallback.update?(nil, nil)                      // a late fallback update is dropped
+        stale?(nil, nil)                      // a late callback from an old fallback is dropped
+        source.send(.next, current: nil)       // no companion metadata yet
+        #expect(backend.sent(PlaybackCommand.self, to: audio).isEmpty)
         backend.emit(NowPlayingEvent(info: snapshot("Browser")), from: audio)
         source.send(.previous, current: nil)
         #expect(fallback.commands == [.next])
@@ -221,7 +240,9 @@ private final class FakeSource: NowPlayingSource {
 
         backend.disconnect(audio)
         #expect(fallback.starts == 2)
-        #expect(shown == ["Music app", "Browser", nil])
+        stale?(NowPlayingInfo(title: "Stale", artist: "", album: "", bundleID: "com.apple.Music",
+                              appBundleID: "com.apple.Music", playing: true, rate: 1, supportedCommands: []), nil)
+        #expect(shown == ["Music app", nil, "Browser", nil])
 
         source.stop()
         #expect(backend.needed[audio] == false)
