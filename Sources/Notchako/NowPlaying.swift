@@ -1,6 +1,29 @@
 import AppKit
 import SwiftUI
 
+/// Bound external media coordinates before math or conversion to UI integers.
+enum NowPlayingTiming {
+    static let maxSeconds: Double = 366 * 24 * 60 * 60
+    static func position(_ value: Double?) -> Double? {
+        guard let value, value.isFinite, value >= 0, value <= maxSeconds else { return nil }
+        return value
+    }
+    static func duration(_ value: Double?) -> Double? {
+        guard let value = position(value), value > 0 else { return nil }
+        return value
+    }
+    static func rate(_ value: Double) -> Double { value.isFinite && abs(value) <= 32 ? value : 0 }
+    static func fraction(_ value: Double) -> Double {
+        value.isFinite ? min(max(value, 0), 1) : 0
+    }
+    static func displayTime(_ seconds: Double) -> String {
+        guard let valid = position(seconds) else { return "0:00" }
+        let s = Int(valid.rounded())
+        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+                         : String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
 /// What's playing right now, in any app (Spotify, Music, browsers…).
 struct NowPlayingInfo: Equatable {
     var title: String
@@ -19,12 +42,17 @@ struct NowPlayingInfo: Equatable {
     var supportedCommands: Set<Int>
 
     /// Current position, estimated from the last report so it can tick smoothly.
+    var playableDuration: Double? { NowPlayingTiming.duration(duration) }
+
     func elapsed(at now: Date) -> Double? {
-        guard let elapsed else { return nil }
+        guard let elapsed = NowPlayingTiming.position(elapsed) else { return nil }
         var value = elapsed
-        if playing, let timestamp { value += now.timeIntervalSince(timestamp) * rate }
-        if let duration { value = min(value, duration) }
-        return max(value, 0)
+        if playing, let timestamp {
+            let delta = now.timeIntervalSince(timestamp)
+            if delta.isFinite { value += min(max(delta, 0), NowPlayingTiming.maxSeconds) * NowPlayingTiming.rate(rate) }
+        }
+        if let duration = playableDuration { value = min(value, duration) }
+        return value.isFinite ? min(max(value, 0), NowPlayingTiming.maxSeconds) : nil
     }
 
     /// Stable display identity; position, playing state and command changes do not replace artwork.
@@ -70,9 +98,9 @@ enum NowPlayingParser {
             bundleID: bundle,
             appBundleID: s["parentApplicationBundleIdentifier"] as? String ?? bundle,
             playing: s["playing"] as? Bool ?? false,
-            rate: (s["playbackRate"] as? NSNumber)?.doubleValue ?? 1,
-            duration: seconds("durationMicros").flatMap { $0 > 0 ? $0 : nil },
-            elapsed: seconds("elapsedTimeMicros"),
+            rate: NowPlayingTiming.rate((s["playbackRate"] as? NSNumber)?.doubleValue ?? 1),
+            duration: NowPlayingTiming.duration(seconds("durationMicros")),
+            elapsed: NowPlayingTiming.position(seconds("elapsedTimeMicros")),
             timestamp: seconds("timestampEpochMicros").map { Date(timeIntervalSince1970: $0) },
             shuffleMode: (s["shuffleMode"] as? NSNumber)?.intValue,
             repeatMode: (s["repeatMode"] as? NSNumber)?.intValue,
@@ -212,6 +240,7 @@ final class NowPlayingController {
     // MARK: Controls (optimistic: the UI updates instantly, the source confirms)
 
     func togglePlayPause() {
+        guard active, info != nil else { return }
         let before = info
         if let current = info {
             var updated = current
@@ -224,23 +253,26 @@ final class NowPlayingController {
         source.send(.togglePlayPause, current: before)
     }
 
-    func nextTrack() { source.send(.next, current: info) }
-    func previousTrack() { source.send(.previous, current: info) }
+    func nextTrack() { guard active, info != nil else { return }; source.send(.next, current: info) }
+    func previousTrack() { guard active, info != nil else { return }; source.send(.previous, current: info) }
 
     func seek(to seconds: Double) {
-        guard seconds.isFinite, seconds >= 0 else { return }
-        info?.elapsed = seconds
+        guard active, let current = info, let value = NowPlayingTiming.position(seconds) else { return }
+        let position = min(value, current.playableDuration ?? value)
+        info?.elapsed = position
         info?.timestamp = .now
-        source.send(.seek(seconds), current: info)
+        source.send(.seek(position), current: info)
     }
 
     func toggleShuffle() {
+        guard active, info != nil else { return }
         let on = !(info?.shuffleOn ?? false)
         info?.shuffleMode = on ? 3 : 1
         source.send(.shuffle(on), current: info)
     }
 
     func cycleRepeat() {
+        guard active, info != nil else { return }
         let next = info.map(NowPlayingParser.nextRepeatMode(for:)) ?? 3
         info?.repeatMode = next
         source.send(.repeatMode(next), current: info)

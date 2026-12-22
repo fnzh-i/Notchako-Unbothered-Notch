@@ -14,9 +14,11 @@ final class AdapterNowPlaying: NowPlayingSource {
     private var wanted = false
     private var update: (@MainActor (NowPlayingInfo?, Data?) -> Void)?
     private var generation: UInt64 = 0
+    private var retryCount = 0
 
     func start(_ update: @escaping @MainActor (NowPlayingInfo?, Data?) -> Void) {
         self.update = update
+        if !wanted { retryCount = 0 }
         wanted = true
         launch()
     }
@@ -43,6 +45,7 @@ final class AdapterNowPlaying: NowPlayingSource {
         parser.onUpdate = { [weak self] info, artworkData in
             DispatchQueue.main.async {
                 guard let self, self.wanted, self.generation == generation else { return }
+                self.retryCount = 0
                 self.update?(info, artworkData)
             }
         }
@@ -57,17 +60,24 @@ final class AdapterNowPlaying: NowPlayingSource {
             try p.run()
             process = p
         } catch {
-            process = nil
+            processEnded(generation: generation)
         }
     }
 
     private func processEnded(generation: UInt64) {
         guard generation == self.generation else { return }
         process = nil
+        self.generation &+= 1
         guard wanted else { return }
-        // The helper stopped unexpectedly: try again shortly.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, self.generation == generation else { return }
+        update?(nil, nil)
+        // Reject callbacks from the dead helper and bound retries while a broken
+        // helper keeps failing. New user activation or valid data resets the budget.
+        guard retryCount < 6 else { return }
+        retryCount += 1
+        let token = self.generation
+        let delay = min(pow(2, Double(retryCount - 1)) * 3, 30)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.generation == token else { return }
             self.launch()
         }
     }

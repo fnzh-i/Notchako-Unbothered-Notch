@@ -39,6 +39,27 @@ private final class ControlledMusicSource: NowPlayingSource {
         source.updates[0](nil, data)
         #expect(controller.artwork == nil)
     }
+    @Test func malformedExternalMediaTimingIsSafe() {
+        var info = track("malformed")
+        info.duration = 0
+        info.elapsed = 0
+        info.rate = .infinity
+        #expect(info.playableDuration == nil)
+        #expect(info.elapsed(at: .now) == 0)
+        info.elapsed = Double.greatestFiniteMagnitude
+        #expect(info.elapsed(at: .now) == nil)
+        #expect(NowPlayingTiming.displayTime(.nan) == "0:00")
+        #expect(NowPlayingTiming.displayTime(Double.greatestFiniteMagnitude) == "0:00")
+        #expect(NowPlayingTiming.fraction(.infinity) == 0)
+        #expect(NowPlayingTiming.displayTime(3661) == "1:01:01")
+        let malformed = NowPlayingParser.info(from: ["title": "x", "bundleIdentifier": "b",
+                                                     "durationMicros": Double.greatestFiniteMagnitude,
+                                                     "elapsedTimeMicros": Double.nan,
+                                                     "playbackRate": Double.infinity])
+        #expect(malformed?.duration == nil)
+        #expect(malformed?.elapsed == nil)
+        #expect(malformed?.rate == 0)
+    }
     @Test func callbacksFromStoppedSessionsAndInvalidSeeksAreIgnored() {
         let source = ControlledMusicSource()
         let controller = NowPlayingController(source: source)
@@ -55,8 +76,12 @@ private final class ControlledMusicSource: NowPlayingSource {
         controller.seek(to: .nan)
         controller.seek(to: -.infinity)
         controller.seek(to: -3)
+        controller.seek(to: Double.greatestFiniteMagnitude)
         #expect(source.commands.isEmpty)
         controller.seek(to: 4)
+        #expect(source.commands == [.seek(4)])
+        controller.stop()
+        controller.nextTrack(); controller.togglePlayPause(); controller.seek(to: 2)
         #expect(source.commands == [.seek(4)])
     }
 }

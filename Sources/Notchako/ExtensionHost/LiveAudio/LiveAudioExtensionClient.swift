@@ -105,7 +105,7 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     }
 
     func send(_ command: PlayerCommand, current: NowPlayingInfo?) {
-        if case .seek(let seconds) = command, !seconds.isFinite { return }
+        if case .seek(let seconds) = command, NowPlayingTiming.position(seconds) == nil { return }
         let playback: PlaybackCommand = switch command {
         case .togglePlayPause: PlaybackCommand(action: .togglePlayPause)
         case .next: PlaybackCommand(action: .next)
@@ -234,8 +234,8 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     static func info(from snapshot: NowPlayingSnapshot) -> NowPlayingInfo {
         NowPlayingInfo(title: snapshot.title, artist: snapshot.artist, album: snapshot.album,
                        bundleID: snapshot.bundleIdentifier, appBundleID: snapshot.applicationBundleIdentifier,
-                       playing: snapshot.playing, rate: snapshot.rate, duration: snapshot.duration,
-                       elapsed: snapshot.elapsed, timestamp: snapshot.timestamp, shuffleMode: snapshot.shuffleMode,
+                       playing: snapshot.playing, rate: NowPlayingTiming.rate(snapshot.rate), duration: NowPlayingTiming.duration(snapshot.duration),
+                       elapsed: NowPlayingTiming.position(snapshot.elapsed), timestamp: snapshot.timestamp, shuffleMode: snapshot.shuffleMode,
                        repeatMode: snapshot.repeatMode, supportedCommands: Set(snapshot.supportedCommands))
     }
     #endif

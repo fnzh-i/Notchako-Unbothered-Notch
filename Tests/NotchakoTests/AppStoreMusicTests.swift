@@ -25,6 +25,24 @@ import Testing
         #expect(!source.canAsk(.spotify))
     }
 
+    @MainActor @Test func stoppedPermissionPreflightDoesNotRequestConsent() async {
+        let began = DispatchSemaphore(value: 0)
+        let finish = DispatchSemaphore(value: 0)
+        let asked = DispatchSemaphore(value: 0)
+        let source = ScriptedNowPlaying { _, ask in
+            if ask { asked.signal(); return noErr }
+            began.signal()
+            _ = finish.wait(timeout: .now() + 2)
+            return OSStatus(errAEEventWouldRequireUserConsent)
+        }
+        #expect(!source.canAsk(.spotify))
+        #expect(began.wait(timeout: .now() + 1) == .success)
+        source.stop()
+        finish.signal()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(asked.wait(timeout: .now()) == .timedOut)
+    }
+
     private func fields(_ parts: String...) -> String { parts.joined(separator: "\u{1F}") }
 
     @Test func parsesAppleMusic() throws {

@@ -37,7 +37,7 @@ struct MusicPlayerView: View {
                         AudioBars(model: model, color: accent, barWidth: 3.5, height: 22)
                     }
 
-                    if let duration = info.duration {
+                    if let duration = info.playableDuration {
                         ProgressRow(info: info, duration: duration, accent: accent) { player.seek(to: $0) }
                     }
 
@@ -101,7 +101,7 @@ private struct ProgressRow: View {
         // Ticks twice a second only while the player is on screen.
         TimelineView(.periodic(from: .now, by: 0.5)) { context in
             let elapsed = info.elapsed(at: context.date) ?? 0
-            let fraction = dragFraction ?? min(max(elapsed / duration, 0), 1)
+            let fraction = dragFraction ?? NowPlayingTiming.fraction(elapsed / duration)
             HStack(spacing: 8) {
                 Text(Self.time(fraction * duration))
                 GeometryReader { g in
@@ -114,7 +114,7 @@ private struct ProgressRow: View {
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { dragFraction = min(max($0.location.x / g.size.width, 0), 1) }
+                        .onChanged { dragFraction = g.size.width > 0 ? NowPlayingTiming.fraction(Double($0.location.x / g.size.width)) : nil }
                         .onEnded { _ in
                             if let f = dragFraction { seek(f * duration) }
                             dragFraction = nil
@@ -130,9 +130,7 @@ private struct ProgressRow: View {
     }
 
     static func time(_ seconds: Double) -> String {
-        let s = Int(max(seconds, 0).rounded())
-        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
-                         : String(format: "%d:%02d", s / 60, s % 60)
+        NowPlayingTiming.displayTime(seconds)
     }
 }
 

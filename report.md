@@ -45,6 +45,10 @@ Direct clears its fallback display on connection, rejects old fallback callbacks
 
 Decode and validate the same immutable staged provisioning profile that is embedded and read back from the installer. Reject wrong-type or linked output artifacts and isolate universal signed Direct output from local/native/debug builds. Require secure timestamp evidence for signed distribution verification. The private runner now validates complete journals, rejects malformed/unknown state, checks file descriptors and version inode ownership, persists directory changes and refuses uncertain retry. **64 public and 8 private synthetic tests passed.** All signing/Apple paths remain deliberately unexecuted.
 
+## Pass 5 — Bound media inputs and stop stale asynchronous work
+
+Reject invalid duration, elapsed, rate, seek and UI progress values; time formatting cannot trap on NaN, infinity or enormous finite media input. Controls require a running source and current track. Cancel stale permission preflights on generation change and avoid replaying a dead helper's cached state; legacy helper retries are bounded, and new source generation invalidates old callbacks. Added synthetic timing, stopped-control and stopped-consent tests. **Final four-edition Swift test rerun passed:** Direct 245 + 12; Store companion candidate 191 + 12; standalone Store 104 + 12; legacy 104 + 12 = 692 test executions. No production app was launched for live playback or permission requests.
+
 ## Previous report (historical)
 
 # Add isolated Direct Edition and experimental NotchWho foundation
