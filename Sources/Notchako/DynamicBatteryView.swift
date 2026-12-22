@@ -81,22 +81,24 @@ private struct BatteryFill: View, Animatable {
     }
     var body: some View {
         GeometryReader { g in
+            let fillWidth = g.size.width * min(1, max(0, fraction))
             RoundedRectangle(cornerRadius: 2)
                 .fill(dynamicColor ? BatteryPalette.color(colorPercent) : .green)
                 .animation(animateColor ? .easeInOut(duration: 0.6) : nil, value: colorPercent)
+                .frame(width: fillWidth, height: g.size.height)
                 .overlay {
-                    if energy {
+                    if energy && fillWidth > 0 {
                         TimelineView(.animation(minimumInterval: 1.0 / 20)) { context in
                             let phase = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4
                             LinearGradient(colors: [.clear, .white.opacity(0.24), .clear], startPoint: .leading, endPoint: .trailing)
                                 .frame(width: 12)
-                                .offset(x: (g.size.width + 12) * phase - 12)
+                                .offset(x: (fillWidth + 12) * phase - 12)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
-                .frame(width: g.size.width * min(1, max(0, fraction)))
                 .clipShape(RoundedRectangle(cornerRadius: 2))
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

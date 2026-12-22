@@ -161,6 +161,40 @@ import NotchWhoContract
             #expect(abs(a.0 - b.0) + abs(a.1 - b.1) + abs(a.2 - b.2) < 0.01)
         }
     }
+    // Check actual rendered pixels, not just the decoded value: a full green
+    // charging glyph at 15% must fail even when the numeric label is correct.
+    @Test(arguments: [0, 15, 16, 50, 80, 100])
+    func chargingIconRendersProportionalFill(_ percent: Int) throws {
+        let p = preferences()
+        p.dynamicBatteryColors = false
+        for charging in [false, true] {
+            for dynamic in [false, true] {
+                p.dynamicCharging = dynamic
+                let renderer = ImageRenderer(content: DynamicBatteryView(info: info(percent, charging), prefs: p, visible: false)
+                    .foregroundStyle(.white).background(.black))
+                renderer.scale = 4
+                let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+                #expect(bitmap.pixelsWide == 160)
+                #expect(bitmap.pixelsHigh == 72)
+                // Scan interior rows excluding the outline; the green fill
+                // has 30 points of available width (36 less two 3pt insets).
+                let rows = (18...24).map { y in
+                    (12..<132).filter { x in
+                        guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                        return c.greenComponent > c.redComponent + 0.15 && c.greenComponent > c.blueComponent + 0.15
+                    }
+                }
+                let widest = try #require(rows.max(by: { $0.count < $1.count }))
+                let expected = 120.0 * Double(percent) / 100
+                // The overlay bolt and rounded antialiasing can obscure a few
+                // pixels; they must never extend the green fill to the right.
+                #expect(Double(widest.count) <= expected + 2)
+                #expect(Double(widest.count) >= max(expected * 0.6, expected - 18))
+                if let last = widest.last { #expect(Double(last) < 12 + expected + 2) }
+            }
+        }
+    }
+
     @Test func presentationsRenderAllStatesAndAccessibilityModes() throws {
         let p = preferences()
         for state in [info(0, false, false), info(45), info(80, false), info(97, false, true, charged: true),

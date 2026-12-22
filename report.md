@@ -59,6 +59,13 @@ Final readback: all four host edition suites passed (692 enumerated; 670 non-ski
 - Independent final read-only review reported no unresolved high/critical defect in the changed local scope. This is not proof of absolute security or App Store acceptance. Developer-ID/Store certificate, provisioning profile, installer signature in a real signed release, notarization, Apple submission/review, live device permissions, and real-world biometric performance were intentionally not exercised. Store companion promotion remains blocked on those gates and App Review; NotchWho remains Direct-only.
 - Verified local QA ZIPs, SHA256 sums and logs retained in the ignored build output; no private owner release material or credentials tracked, no changes to protected branches, no remote pushes.
 
+## Pass 7 — Preserve exact battery fill while charging
+
+The reported 15% battery was accurate; the local running Direct and legacy December 14 binaries contained the old unconditional `battery.100percent.bolt` symbol. macOS reported 16% and charging during diagnosis. The current shared battery view already replaces that symbol; this pass explicitly constrains the animated energy overlay to the actual left-aligned fill width, including zero charge.
+
+- All 19 Direct charging tests passed, including 101 decoded percentages and six actual rendered percentage fixtures (0, 15, 16, 50, 80, 100), each in four charging/preference combinations. Pixel-level assertions reject fill beyond the measured percentage and confirm a visible left-side fill at nonzero levels. The first build inside the synced checkout hit Finder metadata code signing; the clean temporary build passed.
+- Fresh native ad-hoc Direct ZIP built and passed distribution verification and archive readback. Local artifact: `build/QA-BatteryFill-2026-12-23/Notchako-Direct.zip`; SHA-256: `07f3521d9a8910d8f8aa058d180658968d12bff36706a915cbc87fd50b457e22`. Installed apps were not overwritten or relaunched; quit old copies before using the new build. Apple release signing and distribution were not attempted.
+
 ## Previous report (historical)
 
 # Add isolated Direct Edition and experimental NotchWho foundation
