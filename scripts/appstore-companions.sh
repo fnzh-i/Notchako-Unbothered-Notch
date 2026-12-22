@@ -66,8 +66,14 @@ PRIVACY=Support/AppStore-Companions/PrivacyInfo.xcprivacy
 VERSION=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$INFO")
 BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$INFO")
 # Assembled and signed outside synced folders (Finder tags break the signature).
+mkdir -p "$OUT"
+LOCK="$OUT/.package.lock"
+mkdir "$LOCK" || { echo "Another companion validation is active." >&2; exit 1; }
+STAGE=""
+CANDIDATE=""
+cleanup() { [[ -z "$STAGE" ]] || rm -rf "$STAGE"; if [[ -n "$CANDIDATE" && -e "$CANDIDATE/previous.app" && ! -e "$OUT/Notchako.app" ]]; then mv "$CANDIDATE/previous.app" "$OUT/Notchako.app" || return; fi; [[ -z "$CANDIDATE" ]] || rm -rf "$CANDIDATE"; rmdir "$LOCK" 2>/dev/null || true; }
+trap cleanup EXIT
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/notchako-appstore-companions.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Notchako.app"
 
 echo "Building Notchako $VERSION ($BUILD), App Store variant with companions, for local validation…"
@@ -106,8 +112,14 @@ if [[ -n "$TEAM" ]]; then
 fi
 scripts/verify-distribution.sh appstore-companions "$APP"
 
-rm -rf "$OUT/Notchako.app"
-ditto "$APP" "$OUT/Notchako.app"
+[[ ! -L "$OUT/Notchako.app" ]] || { echo "Linked companion output refused." >&2; exit 1; }
+CANDIDATE="$(mktemp -d "$OUT/.candidate.XXXXXX")"
+ditto "$APP" "$CANDIDATE/Notchako.app"
+if [[ -e "$OUT/Notchako.app" ]]; then mv "$OUT/Notchako.app" "$CANDIDATE/previous.app"; fi
+if ! mv "$CANDIDATE/Notchako.app" "$OUT/Notchako.app"; then
+  [[ ! -e "$CANDIDATE/previous.app" ]] || mv "$CANDIDATE/previous.app" "$OUT/Notchako.app"
+  exit 1
+fi
 if [[ "$IDENTITY" == "-" ]]; then
   if [[ -n "${TEAM_ID:-}" ]]; then echo "TEAM_ID is ignored without APPSTORE_COMPANIONS_SIGN_IDENTITY."; fi
   echo "Built $OUT/Notchako.app (sandboxed local validation build; never uploaded)."

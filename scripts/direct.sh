@@ -47,6 +47,12 @@ if [[ "$IDENTITY" != "-" ]]; then
     echo "DIRECT_SIGN_IDENTITY belongs to a different team than TEAM_ID." >&2; exit 2
   fi
 fi
+if [[ -n "$TEAM" && "$NATIVE" == 0 ]]; then
+  [[ "${NOTCHAKO_EXTENSIONKIT_URL:-}" == "https://github.com/fnzh-i/Notchako-Extensions.git" &&
+     "${NOTCHAKO_EXTENSIONKIT_REVISION:-}" =~ ^[a-fA-F0-9]{40}$ ]] || {
+    echo "Universal Developer ID release requires the canonical SDK repository and full commit revision." >&2; exit 2;
+  }
+fi
 # Direct is an extension host: it compiles the shared SDK from the sibling
 # Notchako-Extensions checkout unless a pinned commit is chosen instead.
 if [[ -z "${NOTCHAKO_EXTENSIONKIT_URL:-}" ]]; then
@@ -71,9 +77,14 @@ SCRATCH="$BUILD_ROOT/Direct/swiftpm"
 OUT_APP="$OUT/Notchako Direct.app"
 OUT_ZIP="$OUT/$ZIP_NAME"
 mkdir -p "$OUT"
+LOCK="$BUILD_ROOT/.direct-package.lock"
+mkdir "$LOCK" || { echo "Another Direct packaging operation is active." >&2; exit 1; }
+STAGE=""
+CANDIDATE=""
+cleanup() { [[ -z "$STAGE" ]] || rm -rf "$STAGE"; if [[ -n "$CANDIDATE" && -e "$CANDIDATE/previous.app" && ! -e "$OUT_APP" ]]; then mv "$CANDIDATE/previous.app" "$OUT_APP" || return; fi; [[ -z "$CANDIDATE" ]] || rm -rf "$CANDIDATE"; rmdir "$LOCK" 2>/dev/null || true; }
+trap cleanup EXIT
 # Sign outside synced folders: Finder tags added during assembly invalidate signatures.
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/notchako-direct.XXXXXX")"
-trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Notchako Direct.app"
 # Same linker flags as scripts/appstore.sh, so every edition records the same
 # SDK version and gets the same system behaviour and look.
@@ -108,14 +119,22 @@ scripts/verify-distribution.sh direct "$APP" "${VERIFY[@]+"${VERIFY[@]}"}"
 # ZIP bytes remain stable even if a sync provider later attaches FinderInfo to
 # the ZIP file itself. Never archive the convenience copy in the synced checkout.
 ditto -c -k --norsrc --keepParent "$APP" "$STAGE/$ZIP_NAME"
-cp -X "$STAGE/$ZIP_NAME" "$OUT_ZIP"
 mkdir "$STAGE/readback"
-ditto -x -k "$OUT_ZIP" "$STAGE/readback"
+ditto -x -k "$STAGE/$ZIP_NAME" "$STAGE/readback"
 scripts/verify-distribution.sh direct "$STAGE/readback/Notchako Direct.app" "${VERIFY[@]+"${VERIFY[@]}"}"
+[[ ! -L "$OUT_ZIP" && ! -L "$OUT_APP" ]] || { echo "Linked Direct artifact refused." >&2; exit 1; }
+CANDIDATE="$(mktemp -d "$OUT/.candidate.XXXXXX")"
+cp -X "$STAGE/$ZIP_NAME" "$CANDIDATE/$ZIP_NAME"
+cmp -s "$STAGE/$ZIP_NAME" "$CANDIDATE/$ZIP_NAME" || { echo "ZIP copy mismatch." >&2; exit 1; }
+mv -f "$CANDIDATE/$ZIP_NAME" "$OUT_ZIP"
 echo "Verified canonical ZIP: $OUT_ZIP"
 shasum -a 256 "$OUT_ZIP"
-rm -rf "$OUT_APP"
-ditto "$APP" "$OUT_APP"
+ditto "$APP" "$CANDIDATE/Notchako Direct.app"
+if [[ -e "$OUT_APP" ]]; then mv "$OUT_APP" "$CANDIDATE/previous.app"; fi
+if ! mv "$CANDIDATE/Notchako Direct.app" "$OUT_APP"; then
+  [[ ! -e "$CANDIDATE/previous.app" ]] || mv "$CANDIDATE/previous.app" "$OUT_APP"
+  exit 1
+fi
 echo "Convenience copy: $OUT_APP (sync metadata can invalidate this copy; extract the ZIP outside synced folders)."
 if [[ "$CONFIGURATION" == debug ]]; then
   echo "Debug build for local trials with companion apps: it accepts unsigned companions of the same user. Never distribute it."

@@ -41,3 +41,12 @@ AuthKey_*.p8
 notchako.env
 *.p8
 *.pfx
+
+# Generated local Mac distribution artifacts and private signing material
+*.app/
+*.pkg
+*.dmg
+Notchako-Direct*.zip
+Notchako-AppStore-Validation.zip
+*.key
+*.pem

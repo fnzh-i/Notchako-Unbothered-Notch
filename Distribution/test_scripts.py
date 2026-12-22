@@ -30,7 +30,8 @@ SHIPPED_PRIVACY = "Support/AppStore/PrivacyInfo.xcprivacy"
 COMPANIONS_PRIVACY = "Support/AppStore-Companions/PrivacyInfo.xcprivacy"
 # Extra linker flags that would change the recorded SDK version; no script may use them.
 SDK_FLAG = "-Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc \"$SDK\""
-SIGNING_VARIABLES = {"DIRECT_SIGN_IDENTITY", "APPSTORE_COMPANIONS_SIGN_IDENTITY", "TEAM_ID", "NOTCHAKO_BUILD_ROOT"}
+SIGNING_VARIABLES = {"DIRECT_SIGN_IDENTITY", "APPSTORE_COMPANIONS_SIGN_IDENTITY", "TEAM_ID", "NOTCHAKO_BUILD_ROOT",
+                     "APP_IDENTITY", "INSTALLER_IDENTITY", "PROFILE", "API_KEY", "API_ISSUER"}
 # Placeholders used in comments; any other ten character team in an identity is a real one.
 PLACEHOLDER_TEAMS = {"ABCDE12345"}
 
@@ -117,7 +118,11 @@ class ScriptTests(unittest.TestCase):
                       "notchako.env", "source ", "Set :CFBundleVersion"]:
             self.assertNotIn(token, source)
         self.assertEqual(source.count("NOTCHAKO_EDITION=appstore NOTCHAKO_APPSTORE_COMPANIONS=0 swift build"), 2)
-        self.assertEqual(source.count('scripts/verify-distribution.sh appstore "$APP"'), 2)
+        self.assertGreaterEqual(source.count('scripts/verify-distribution.sh appstore "$APP"'), 2)
+        self.assertIn('scripts/verify-distribution.sh appstore "$APP" --release "$TEAM_ID"', source)
+        self.assertIn('pkgutil --check-signature', source)
+        self.assertIn('scripts/verify-distribution.sh appstore "$PACKAGED" --release "$TEAM_ID"', source)
+        self.assertNotIn('xattr -rl "$CHECK" |', source)
         self.assertLess(source.index('scripts/verify-distribution.sh appstore "$APP"'), source.index("productbuild"))
         for arg in ["--upload", "--help", "unexpected"]:
             result = subprocess.run(["bash", str(SCRIPTS / "appstore.sh"), arg],
@@ -128,27 +133,56 @@ class ScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake_swift = root / "swift"
-            fake_swift.write_text('#!/bin/bash\nprintf "%s:%s\\n" "$NOTCHAKO_EDITION" "$NOTCHAKO_APPSTORE_COMPANIONS"\nexit 73\n')
+            fake_swift.write_text('#!/bin/bash\nprintf "%s:%s\\n" "$NOTCHAKO_EDITION" "$NOTCHAKO_APPSTORE_COMPANIONS" >> "$MOCK_TRACE"\nif [[ "$NOTCHAKO_EDITION" == legacy || "$*" == *--show-bin-path* ]]; then exit 73; fi\nexit 0\n')
             fake_swift.chmod(0o700)
             (root / ".appstoreconnect").mkdir()
-            # If the public script ever sources the owner's config, this stops before fake swift.
             (root / ".appstoreconnect" / "notchako.env").write_text("exit 98\n")
-            env = {k: v for k, v in os.environ.items()
-                   if k not in SIGNING_VARIABLES | {"APP_IDENTITY", "INSTALLER_IDENTITY", "PROFILE", "API_KEY", "API_ISSUER"}}
+            kit = root / "Kit"; kit.mkdir(); (kit / "Package.swift").write_text("// fake; not compiled")
+            env = {k: v for k, v in os.environ.items() if k not in SIGNING_VARIABLES |
+                   {"NOTCHAKO_EXTENSIONKIT_URL", "NOTCHAKO_EXTENSIONKIT_REVISION"}}
+            trace = root / "trace"
             env.update(HOME=directory, PATH=f"{directory}:{os.environ['PATH']}",
-                       NOTCHAKO_EDITION="direct", NOTCHAKO_APPSTORE_COMPANIONS="1")
-            for filename, expected in [("appstore.sh", "appstore:0"), ("bundle.sh", "legacy:0")]:
+                       NOTCHAKO_EDITION="direct", NOTCHAKO_APPSTORE_COMPANIONS="1",
+                       NOTCHAKO_BUILD_ROOT=str(root / "build"), NOTCHAKO_EXTENSIONKIT_PATH=str(kit),
+                       MOCK_TRACE=str(trace))
+            for filename, expected, count in [("appstore.sh", "appstore:0", 2), ("bundle.sh", "legacy:0", 1),
+                                              ("direct.sh", "direct:0", 2), ("appstore-companions.sh", "appstore:1", 2)]:
                 with self.subTest(filename=filename):
+                    trace.write_text("")
                     result = subprocess.run(["bash", str(SCRIPTS / filename)], cwd=ROOT, env=env,
-                                            capture_output=True, text=True, timeout=5)
+                                            capture_output=True, text=True, timeout=7)
                     self.assertEqual(result.returncode, 73, result.stdout + result.stderr)
-                    self.assertIn(expected, result.stdout)
-            self.assertEqual((SCRIPTS / "direct.sh").read_text().count(
-                "NOTCHAKO_EDITION=direct NOTCHAKO_APPSTORE_COMPANIONS=0 swift build"), 2)
+                    self.assertEqual(trace.read_text().splitlines(), [expected] * count)
+                    self.assertFalse(any((root / "build").rglob("*.lock")))
+
+    def test_store_signing_preflight_rejects_partial_or_wrong_identity(self):
+        for env in [
+            {"TEAM_ID": "ABCDE12345"},
+            {"TEAM_ID": "ABCDE12345", "PROFILE": "/nonexistent/profile",
+             "APP_IDENTITY": "Developer ID Application: Example (ABCDE12345)",
+             "INSTALLER_IDENTITY": "Mac Installer Distribution: Example (ABCDE12345)"},
+            {"TEAM_ID": "ABCDE12345", "PROFILE": "/nonexistent/profile",
+             "APP_IDENTITY": "Apple Distribution: Example (ZYXWV98765)",
+             "INSTALLER_IDENTITY": "Mac Installer Distribution: Example (ABCDE12345)"}
+        ]:
+            with self.subTest(env=env):
+                self.assertEqual(run_script("appstore.sh", **env).returncode, 1)
+
+    def test_store_output_lock_preserves_previous_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "AppStore"
+            (out / ".package.lock").mkdir(parents=True)
+            prior = out / "Notchako.pkg"; prior.write_bytes(b"verified fixture")
+            result = run_script("appstore.sh", NOTCHAKO_BUILD_ROOT=directory)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("active", result.stderr)
+            self.assertEqual(prior.read_bytes(), b"verified fixture")
 
     def test_private_release_directory_is_ignored(self):
         for path in [".release-private/app-store/release.sh", ".release-private/app-store/README.md",
-                     "notchako.env", "arbitrary-name.p8"]:
+                     "notchako.env", "arbitrary-name.p8", "custom/Notchako.app/Contents/Info.plist",
+                     "custom/Notchako.pkg", "custom/Notchako.dmg", "custom/Notchako-Direct.zip", "arbitrary.key"]:
             result = subprocess.run(["git", "check-ignore", "-q", path], cwd=ROOT)
             self.assertEqual(result.returncode, 0, path)
         tracked = subprocess.check_output(["git", "ls-files", ".release-private"], cwd=ROOT, text=True)
@@ -439,6 +473,31 @@ class VerifierTests(unittest.TestCase):
     def test_shipped_manifest_covers_a_stand_in_shipped_app(self):
         result = self.verify("appstore", self.make_app("appstore", SHIPPED_PRIVACY))
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class ProvisioningProfileTests(unittest.TestCase):
+    def test_profile_policy_fail_closed(self):
+        from Distribution.validate_store_profile import validate
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc)
+        team = "ABCDE12345"; bundle = "dev.fnsh.notchako"
+        good = {"TeamIdentifier": [team], "ExpirationDate": now + datetime.timedelta(days=1),
+                "Entitlements": {"com.apple.application-identifier": team + "." + bundle,
+                                 "com.apple.developer.team-identifier": team},
+                "DeveloperCertificates": [b"synthetic certificate"]}
+        validate(good, team, bundle, now, leaf=b"synthetic certificate")
+        for change in [
+            {"ExpirationDate": now}, {"TeamIdentifier": ["ZYXWV98765"]},
+            {"Entitlements": {"com.apple.application-identifier": team + ".*"}},
+            {"Entitlements": {**good["Entitlements"], "get-task-allow": True}},
+            {"ProvisionedDevices": ["synthetic"]}, {"ProvisionsAllDevices": True},
+            {"DeveloperCertificates": []}
+        ]:
+            with self.subTest(change=change):
+                with self.assertRaises(ValueError):
+                    validate({**good, **change}, team, bundle, now)
+        with self.assertRaises(ValueError):
+            validate(good, team, bundle, now, leaf=b"different synthetic certificate")
 
 
 class PrivacyManifestTests(unittest.TestCase):

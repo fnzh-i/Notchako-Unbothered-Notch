@@ -51,7 +51,7 @@ scripts/direct.sh
 | `scripts/appstore-companions.sh` | `AppStore-Companions/Notchako.app`; SwiftPM scratch in `AppStore-Companions/swiftpm` |
 | `scripts/xcode-build.sh` | SwiftPM scratch and executable in `Xcode/<edition>` |
 
-`scripts/appstore.sh` and `scripts/bundle.sh` do not read it; they keep their existing output folders.
+`scripts/appstore.sh` also reads the override and otherwise uses `build/AppStore`. Signed Store packaging uses a fresh private scratch and verifies the decoded provisioning profile and packaged app. `scripts/bundle.sh` retains its existing output folder.
 
 ## Direct local packaging and signing
 
@@ -60,7 +60,7 @@ scripts/direct.sh
 scripts/direct.sh --native
 
 # Requires an installed certificate. This signs locally, with no submission.
-DIRECT_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' scripts/direct.sh
+DIRECT_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' scripts/direct.sh --native
 # Verify the canonical archive after extracting outside synced folders.
 VERIFY_DIR="$(mktemp -d)"
 ditto -x -k build/Direct/Notchako-Direct.zip "$VERIFY_DIR"
@@ -230,3 +230,8 @@ Every edition must pass existing regressions and hardware/manual camera tests. B
 ### Compiled edition verification
 
 New packages embed edition and build-configuration markers in every executable slice. The verifier requires those markers, the exact reviewed manifest/entitlement policy, matching embedded and bundled metadata, successful inspection tools and the expected signature. Existing artifacts pre-dating the markers must be rebuilt for this verifier. Default verifies a local release-configuration artifact (including ad-hoc). For local Direct debug pass `--debug`; for universal distribution pass `--release TEAM` with the intended team identifier. The Store companion candidate is local-validation only. This gate is not notarization or App Review.
+
+
+### Transactional package gates
+
+Store and Direct packaging use private staging, output locks, and verified candidate copies before replacing canonical files. Store distribution signing requires all four explicit signing inputs, an authorized profile matching the team, app identifier, expiry and signing certificate, a signed installer and verified expanded app. Local ad-hoc output cannot replace an earlier signed package. For universal Developer ID distribution, pin the SDK to its canonical repository and a full reviewed commit; local native validation stays available. A failed scanner or lock acquisition never counts as a verified package.

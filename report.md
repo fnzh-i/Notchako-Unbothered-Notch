@@ -33,6 +33,10 @@ Git ignore rules prevent accidental tracking, not access-control bypass or histo
 
 Embed edition and configuration markers in each Mach-O slice, check all signed slices, compare embedded and bundled metadata, verify exact entitlement and reviewed manifest policies, and scan for private frameworks/symbols with mandatory tool success. Distinguish local/debug verification from universal team-signed distribution. Add malicious/mismatched synthetic fixtures and fixed audited security metadata checks. Companion candidate version may evolve independently; no Store capability or permission change. **60 regression tests passed** (including synthetic signed stand-ins). Prior builds without markers require a rebuild, not a bypass. No live signing or upload.
 
+## Pass 2 — Transactional packaging and owner-only release provenance
+
+Validate complete signing inputs before compilation, profile team/identity/expiry and leaf certificate, installer signature and exact expanded payload; no fail-open quarantine pipeline. Use private stages, output locks and verified atomic archive/package copies; preserve previous artifacts on preparation failures. Require pinned SDK provenance for universal Developer ID release; preserve local validation variants. Ignore generated artifacts and key files. All four build graphs are dynamically tested through both Swift invocations; synthetic provisioning profile and lock tests cover rejection paths. Owner-only wrapper updated locally to parse rather than source configuration, require a clean reviewed commit, isolate build inputs, confirm exact version, journal upload uncertainty and restore a pre-upload increment only when unchanged. Private files remain ignored. **63 tracked regression tests and 5 private synthetic tests passed.** No real certificates, profiles, config, signing or Apple operations accessed.
+
 ## Previous report (historical)
 
 # Add isolated Direct Edition and experimental NotchWho foundation
