@@ -120,8 +120,8 @@ enum ScriptedPlayer: CaseIterable, Sendable {
             appBundleID: bundleID,
             playing: f[3] == "playing",
             rate: 1,
-            duration: seconds(f[5]).flatMap { $0 > 0 ? $0 : nil },
-            elapsed: seconds(f[4]),
+            duration: NowPlayingTiming.duration(seconds(f[5])),
+            elapsed: NowPlayingTiming.position(seconds(f[4])),
             timestamp: now,
             shuffleMode: shuffle ? 3 : 1,
             repeatMode: repeatMode,
@@ -179,6 +179,7 @@ final class ScriptedNowPlaying: NowPlayingSource {
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var timer: Timer?
     private var shown: ScriptedTrack?
+    private var generation: UInt64 = 0
     private var scripts: [String: NSAppleScript] = [:]
     private var allowed: Set<String> = []
     private var denied: Set<String> = []
@@ -194,6 +195,8 @@ final class ScriptedNowPlaying: NowPlayingSource {
     func start(_ update: @escaping @MainActor (NowPlayingInfo?, Data?) -> Void) {
         self.update = update
         guard timer == nil else { return }
+        generation &+= 1
+        asking.removeAll()
         let distributed = DistributedNotificationCenter.default()
         for player in ScriptedPlayer.allCases {
             let token = distributed.addObserver(forName: .init(player.changeNotification), object: nil, queue: .main) { _ in
@@ -219,14 +222,21 @@ final class ScriptedNowPlaying: NowPlayingSource {
         observers.removeAll()
         timer?.invalidate()
         timer = nil
+        update = nil
+        generation &+= 1
+        asking.removeAll()
         shown = nil
     }
 
     func send(_ command: PlayerCommand, current: NowPlayingInfo?) {
-        guard let player = ScriptedPlayer.allCases.first(where: { $0.bundleID == current?.bundleID }),
+        guard update != nil, let player = ScriptedPlayer.allCases.first(where: { $0.bundleID == current?.bundleID }),
               isRunning(player), allowed.contains(player.bundleID) else { return }
         _ = run(player.commandScript(command))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.refresh() }
+        let generation = self.generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.generation == generation else { return }
+            self.refresh()
+        }
     }
 
     // MARK: Reading
@@ -263,10 +273,13 @@ final class ScriptedNowPlaying: NowPlayingSource {
         }
         guard let url = track.artworkURL else { return }
         let id = track.trackID
-        URLSession.shared.dataTask(with: url) { data, _, _ in
+        let bundle = track.info.bundleID
+        let generation = self.generation
+        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
             guard let data else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self, let shown = self.shown, shown.trackID == id else { return }
+                guard let self, self.generation == generation, let shown = self.shown,
+                      shown.trackID == id, shown.info.bundleID == bundle else { return }
                 self.update?(shown.info, data)
             }
         }.resume()
@@ -287,23 +300,37 @@ final class ScriptedNowPlaying: NowPlayingSource {
         if denied.contains(id) || asking.contains(id) { return false }
         asking.insert(id)
         let check = permissionCheck
+        let generation = self.generation
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            var status = check(id, false)
-            let needsConsent = status == OSStatus(errAEEventWouldRequireUserConsent)
-            if needsConsent { status = check(id, true) }
-            let result = status
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.asking.remove(id)
-                if result == noErr {
-                    self.allowed.insert(id)
-                    self.refresh()
-                } else if needsConsent || result == OSStatus(errAEEventNotPermitted) {
-                    self.denied.insert(id)
+            let status = check(id, false)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == generation else { return }
+                if status == OSStatus(errAEEventWouldRequireUserConsent) {
+                    // Never start consent based on a preflight from a stopped source.
+                    guard self.update != nil else { self.asking.remove(id); return }
+                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                        let result = check(id, true)
+                        DispatchQueue.main.async { [weak self] in
+                            self?.finishPermission(id, result: result, asked: true, generation: generation)
+                        }
+                    }
+                } else {
+                    self.finishPermission(id, result: status, asked: false, generation: generation)
                 }
             }
         }
         return false
+    }
+
+    private func finishPermission(_ id: String, result: OSStatus, asked: Bool, generation: UInt64) {
+        guard self.generation == generation else { return }
+        asking.remove(id)
+        if result == noErr {
+            allowed.insert(id)
+            refresh()
+        } else if asked || result == OSStatus(errAEEventNotPermitted) {
+            denied.insert(id)
+        }
     }
 
     nonisolated private static func permission(for bundleID: String, ask: Bool) -> OSStatus {

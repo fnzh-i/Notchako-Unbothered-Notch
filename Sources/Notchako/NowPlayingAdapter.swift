@@ -13,16 +13,20 @@ final class AdapterNowPlaying: NowPlayingSource {
     private var process: Process?
     private var wanted = false
     private var update: (@MainActor (NowPlayingInfo?, Data?) -> Void)?
-    private let parser = StreamParser()
+    private var generation: UInt64 = 0
+    private var retryCount = 0
 
     func start(_ update: @escaping @MainActor (NowPlayingInfo?, Data?) -> Void) {
         self.update = update
+        if !wanted { retryCount = 0 }
         wanted = true
         launch()
     }
 
     func stop() {
         wanted = false
+        update = nil
+        generation &+= 1
         process?.terminate()
         process = nil
     }
@@ -35,39 +39,58 @@ final class AdapterNowPlaying: NowPlayingSource {
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
-        let parser = self.parser
-        parser.reset()
+        generation &+= 1
+        let generation = self.generation
+        let parser = StreamParser()
         parser.onUpdate = { [weak self] info, artworkData in
-            DispatchQueue.main.async { self?.update?(info, artworkData) }
+            DispatchQueue.main.async {
+                guard let self, self.wanted, self.generation == generation else { return }
+                self.retryCount = 0
+                self.update?(info, artworkData)
+            }
         }
         pipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             if data.isEmpty { handle.readabilityHandler = nil } else { parser.feed(data) }
         }
         p.terminationHandler = { [weak self] _ in
-            DispatchQueue.main.async { self?.processEnded() }
+            DispatchQueue.main.async { self?.processEnded(generation: generation) }
         }
         do {
             try p.run()
             process = p
         } catch {
-            process = nil
+            processEnded(generation: generation)
         }
     }
 
-    private func processEnded() {
+    private func processEnded(generation: UInt64) {
+        guard generation == self.generation else { return }
         process = nil
+        self.generation &+= 1
         guard wanted else { return }
-        // The helper stopped unexpectedly: try again shortly.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.launch() }
+        update?(nil, nil)
+        // Reject callbacks from the dead helper and bound retries while a broken
+        // helper keeps failing. New user activation or valid data resets the budget.
+        guard retryCount < 6 else { return }
+        retryCount += 1
+        let token = self.generation
+        let delay = min(pow(2, Double(retryCount - 1)) * 3, 30)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.launch()
+        }
     }
 
     func send(_ command: PlayerCommand, current: NowPlayingInfo?) {
+        guard wanted else { return }
         switch command {
         case .togglePlayPause: run(["send", "2"])
         case .next: run(["send", "4"])
         case .previous: run(["send", "5"])
-        case .seek(let seconds): run(["seek", "\(Int(seconds * 1_000_000))"])
+        case .seek(let seconds):
+            guard seconds.isFinite, seconds >= 0, let micros = Int(exactly: (seconds * 1_000_000).rounded(.towardZero)) else { return }
+            run(["seek", "\(micros)"])
         case .shuffle(let on): run(["shuffle", on ? "3" : "1"])
         case .repeatMode(let mode): run(["repeat", "\(mode)"])
         }
@@ -81,8 +104,7 @@ final class AdapterNowPlaying: NowPlayingSource {
             p.arguments = [r.script.path, r.framework.path] + arguments
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
-            try? p.run()
-            p.waitUntilExit()
+            do { try p.run(); p.waitUntilExit() } catch { return }
         }
     }
 

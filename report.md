@@ -29,6 +29,49 @@ Git ignore rules prevent accidental tracking, not access-control bypass or histo
 
 ---
 
+## Pass 1 — Fail closed on malformed or wrong-edition distribution artifacts
+
+Embed edition and configuration markers in each Mach-O slice, check all signed slices, compare embedded and bundled metadata, verify exact entitlement and reviewed manifest policies, and scan for private frameworks/symbols with mandatory tool success. Distinguish local/debug verification from universal team-signed distribution. Add malicious/mismatched synthetic fixtures and fixed audited security metadata checks. Companion candidate version may evolve independently; no Store capability or permission change. **60 regression tests passed** (including synthetic signed stand-ins). Prior builds without markers require a rebuild, not a bypass. No live signing or upload.
+
+## Pass 2 — Transactional packaging and owner-only release provenance
+
+Validate complete signing inputs before compilation, profile team/identity/expiry and leaf certificate, installer signature and exact expanded payload; no fail-open quarantine pipeline. Use private stages, output locks and verified atomic archive/package copies; preserve previous artifacts on preparation failures. Require pinned SDK provenance for universal Developer ID release; preserve local validation variants. Ignore generated artifacts and key files. All four build graphs are dynamically tested through both Swift invocations; synthetic provisioning profile and lock tests cover rejection paths. Owner-only wrapper updated locally to parse rather than source configuration, require a clean reviewed commit, isolate build inputs, confirm exact version, journal upload uncertainty and restore a pre-upload increment only when unchanged. Private files remain ignored. **63 tracked regression tests and 5 private synthetic tests passed.** No real certificates, profiles, config, signing or Apple operations accessed.
+
+## Pass 3 — Clear stale music state across companion connections
+
+Direct clears its fallback display on connection, rejects old fallback callbacks and stale companion commands; the host retains shared artwork only when the actual companion artwork ID matches and clears changed artwork. The shared controller ignores callbacks from stopped sessions and clears old artwork on a track change. Scripted and legacy adapter paths also invalidate callbacks when stopped. Regression coverage includes silent connected companion, delayed prior callback, shared/changed artwork and invalid seeks. **Full four-edition Swift tests passed:** Direct 243 + 12; companion-capable Store 189 + 12; standalone Store 102 + 12; legacy 102 + 12 (684 enumerated test cases, including 22 initially disabled headless cases). Tests use local stand-ins; no real media playback, Apple upload, or release endorsement.
+
+## Pass 4 — Close independent release race and recovery findings
+
+Decode and validate the same immutable staged provisioning profile that is embedded and read back from the installer. Reject wrong-type or linked output artifacts and isolate universal signed Direct output from local/native/debug builds. Require secure timestamp evidence for signed distribution verification. The private runner now validates complete journals, rejects malformed/unknown state, checks file descriptors and version inode ownership, persists directory changes and refuses uncertain retry. **64 public and 8 private synthetic tests passed.** All signing/Apple paths remain deliberately unexecuted.
+
+## Pass 5 — Bound media inputs and stop stale asynchronous work
+
+Reject invalid duration, elapsed, rate, seek and UI progress values; time formatting cannot trap on NaN, infinity or enormous finite media input. Controls require a running source and current track. Cancel stale permission preflights on generation change and avoid replaying a dead helper's cached state; legacy helper retries are bounded, and new source generation invalidates old callbacks. Added synthetic timing, stopped-control and stopped-consent tests. **Final four-edition Swift test rerun passed:** Direct 245 + 12; Store companion candidate 191 + 12; standalone Store 104 + 12; legacy 104 + 12 = 692 enumerated test cases, of which 22 headless integration cases initially skipped pending harness build. No production app was launched for live playback or permission requests.
+
+## Pass 6 — Repeated integration and real local artifact verification
+
+Final readback: all four host edition suites passed (692 enumerated; 670 non-skipped), then the actual headless socket harness ran twice per extension-host edition: 13 Direct tests in each run and 9 Store-companion tests in each run, **44 successful integration test executions**, including direct-only NotchWho, Store isolation, a broken-protocol peer, reconnect, sleep/wake and process cleanup. No harness process remained. The targeted permission suite passed 10 tests again after removing asynchronous semaphore warnings.
+
+- **64** tracked distribution/configuration tests and **13** private mocked workflow tests passed. Mock cases cover preupload failure rollback, upload uncertainty, journal refusal on retry, and concurrent version edit; no live account action occurred.
+- Extension layout 20; SDK 148 XCTest tests; Browser Live Audio 55 XCTest + 69 Swift Testing; NotchWho 40 + 130 enumerated Swift tests, with six synthetic benchmarks separately enabled and passed. The companion repository is unchanged.
+- Three actual ad-hoc packages (standalone Store universal arm64/x86_64; Direct and Store companion native arm64) built and passed exact compiled marker, entitlement, manifest, signature and ZIP readback verification. Each binary still declares minimum macOS and SDK metadata 15.0. Toolchain emitted an Intel deprecation warning, not a build failure. Physical Intel operation is unverified.
+- Independent final read-only review reported no unresolved high/critical defect in the changed local scope. This is not proof of absolute security or App Store acceptance. Developer-ID/Store certificate, provisioning profile, installer signature in a real signed release, notarization, Apple submission/review, live device permissions, and real-world biometric performance were intentionally not exercised. Store companion promotion remains blocked on those gates and App Review; NotchWho remains Direct-only.
+- Verified local QA ZIPs, SHA256 sums and logs retained in the ignored build output; no private owner release material or credentials tracked, no changes to protected branches, no remote pushes.
+
+## Pass 7 — Preserve exact battery fill while charging
+
+The reported 15% battery was accurate; the local running Direct and legacy December 14 binaries contained the old unconditional `battery.100percent.bolt` symbol. macOS reported 16% and charging during diagnosis. The current shared battery view already replaces that symbol; this pass explicitly constrains the animated energy overlay to the actual left-aligned fill width, including zero charge.
+
+- All 19 Direct charging tests passed, including 101 decoded percentages and six actual rendered percentage fixtures (0, 15, 16, 50, 80, 100), each in four charging/preference combinations. Pixel-level assertions reject fill beyond the measured percentage and confirm a visible left-side fill at nonzero levels. The first build inside the synced checkout hit Finder metadata code signing; the clean temporary build passed.
+- Fresh native ad-hoc Direct ZIP built and passed distribution verification and archive readback. Local artifact: `build/QA-BatteryFill-2026-12-23/Notchako-Direct.zip`; SHA-256: `07f3521d9a8910d8f8aa058d180658968d12bff36706a915cbc87fd50b457e22`. Installed apps were not overwritten or relaunched; quit old copies before using the new build. Apple release signing and distribution were not attempted.
+
+## Pass 8 — Restore original compact charging badge
+
+Restore the original top-strip order and scale: 13-point semibold percentage at the left, 6-point spacing, 20.5-by-10-point battery at the right, green while charging. The shared exact-fill implementation is retained; expanded charging presentations retain the larger gradient icon. Four compact render fixtures (15, 21, 50, 100 percent) prove icon size, label order, green tint and proportion. All 20 charging tests passed; the 15% and 21% rendered previews were inspected.
+
+The new native Direct archive passed distribution and readback checks. It replaces the previous local ZIP at `build/QA-BatteryFill-2026-12-23/Notchako-Direct.zip`, SHA-256 `65e52d13d57eec9d2ecb3bf3edcb19999957f9ea39fdc67eaa26e4f2d4ad045f`. Installed and verified one running Direct instance; older archive and temporary build caches removed, app data preserved. Ad-hoc local build, no Apple release or push.
+
 ## Previous report (historical)
 
 # Add isolated Direct Edition and experimental NotchWho foundation

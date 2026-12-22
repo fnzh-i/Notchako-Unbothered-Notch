@@ -131,6 +131,14 @@ enum StoreShots {
     /// worked out from the difference (this also keeps the soft shadow).
     private static func notchImage(_ model: NotchModel, scale: CGFloat) -> (NSImage, CGSize)? {
         model.battery = nil   // the battery counter would freeze mid-roll at 0%
+        let nativeSettings = model.page == .settings
+        if nativeSettings {
+            // Measure the real scroll content before creating the cutout mask.
+            _ = DevTools.hostedImage(size: CGSize(width: 760, height: 460)) { size in
+                NotchView(model: model).frame(width: size.width, height: size.height)
+                    .background(.black)
+            }
+        }
         let h = model.size.height + 30
         let w = max(760, model.size.width + 60)
         // Only the notch and its shadow are kept; anything else is haze.
@@ -143,7 +151,7 @@ enum StoreShots {
         }
         .frame(width: w, height: h, alignment: .top)
         guard let img = cutOut(NotchView(model: model).frame(width: w, height: h), keep: keep,
-                               size: CGSize(width: w, height: h), scale: scale) else { return nil }
+                               size: CGSize(width: w, height: h), scale: scale, nativeSettings: nativeSettings) else { return nil }
         return (img, CGSize(width: w, height: h))
     }
 
@@ -157,15 +165,23 @@ enum StoreShots {
         print("wrote \(name).png (\(cg.width)×\(cg.height))")
     }
 
-    private static func cutOut(_ view: some View, keep: some View, size: CGSize, scale: CGFloat) -> NSImage? {
-        func render(_ v: some View, _ bg: Color) -> CGImage? {
+    private static func cutOut(_ view: some View, keep: some View, size: CGSize, scale: CGFloat, nativeSettings: Bool = false) -> NSImage? {
+        func render(_ v: some View, _ bg: Color, native: Bool = false) -> CGImage? {
+            if native {
+                return DevTools.hostedImage(size: size, scale: scale) { _ in
+                    v.background(bg)
+                }
+            }
             let r = ImageRenderer(content: v.background(bg))
             r.scale = scale
             r.isOpaque = true
             return r.cgImage
         }
-        guard let black = render(view, .black), let white = render(view, .white),
-              let mask = render(keep, .black) else { return nil }
+        guard let black = render(view, .black, native: nativeSettings),
+              let white = render(view, .white, native: nativeSettings),
+              let mask = render(keep, .black),
+              black.width == white.width, black.height == white.height,
+              black.width == mask.width, black.height == mask.height else { return nil }
         let w = black.width, h = black.height
         func pixels(_ img: CGImage) -> [UInt8] {
             var buf = [UInt8](repeating: 0, count: w * h * 4)

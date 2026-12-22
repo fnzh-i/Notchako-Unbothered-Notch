@@ -81,6 +81,16 @@ import NotchWhoContract
         #expect(host.status(of: audio)?.summary == BrowserLiveAudioExtension.descriptor.summary)
     }
 
+    @Test func enabledAudioIsNotShownAsReadyBeforeConnection() throws {
+        let (host, backend, _) = makeTestHost()
+        host.start()
+        host.setEnabled(true, for: audio)
+        installed(host, backend, audio, connected: false)
+        #expect(try card(host, audio).stateLine == "Available · not connected")
+        installed(host, backend, audio, connected: true)
+        #expect(try card(host, audio).stateLine == "Ready")
+    }
+
     @Test func permissionButtonComesFirstAndAsksOnlyOnClick() throws {
         let (host, backend, _) = makeTestHost()
         host.start()
@@ -213,7 +223,7 @@ import NotchWhoContract
         renderer.scale = 1
         let image = try #require(renderer.cgImage)
         #expect(CGFloat(image.width) == width)
-        #expect(CGFloat(image.height) <= SettingsTab.extensions.bodyHeight)
+        #expect(CGFloat(image.height) + 62 <= SettingsTab.extensions.bodyHeight) // include settings tabs and insets
         #expect(backend.sent.isEmpty)
         #expect(backend.opened.isEmpty)
         guard let folder = ProcessInfo.processInfo.environment["NOTCHAKO_PANE_RENDER_DIR"] else { return }

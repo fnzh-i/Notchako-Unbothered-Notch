@@ -1,3 +1,4 @@
+import BrowserLiveAudioContract
 import NotchakoExtensionKit
 import SwiftUI
 
@@ -34,7 +35,9 @@ struct ExtensionsPane: View {
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .foregroundStyle(.white.opacity(0.45))
                 .lineLimit(2)
+                .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .center)
         }
         .onAppear { host.refresh() }
     }
@@ -84,7 +87,7 @@ private struct ExtensionRow: View {
                     Text(card.summary)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.white.opacity(0.5))
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
                 LiquidToggle(isOn: Binding(get: { status.isEnabled }, set: setEnabled))
@@ -95,7 +98,7 @@ private struct ExtensionRow: View {
                 Text(card.stateLine)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(status.permissionHint == nil ? stateColor : .orange)
-                    .lineLimit(1)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 6)
                 ForEach(Array(card.actions.enumerated()), id: \.offset) { _, action in
                     PillButton(action.title, symbol: action.symbolName) { perform(action) }
@@ -107,7 +110,6 @@ private struct ExtensionRow: View {
                 Text(help)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.45))
-                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 30)
             }
@@ -116,7 +118,9 @@ private struct ExtensionRow: View {
     }
 
     private var stateColor: Color {
-        switch status.state {
+        if status.id == BrowserLiveAudioExtension.identifier,
+           status.state == .ready, status.lifecycle.link != .connected { return .white.opacity(0.45) }
+        return switch status.state {
         case .ready, .active: .green
         case .error, .incompatible, .updateRequired, .permissionRequired, .disconnected: .orange
         default: .white.opacity(0.45)

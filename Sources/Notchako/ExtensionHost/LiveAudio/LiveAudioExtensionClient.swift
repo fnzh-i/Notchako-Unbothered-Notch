@@ -44,6 +44,7 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     @ObservationIgnored private var update: (@MainActor (NowPlayingInfo?, Data?) -> Void)?
     @ObservationIgnored private var info: NowPlayingInfo?
     @ObservationIgnored private var artworkID: String?
+    @ObservationIgnored private var artworkBytes: Data?
     #endif
 
     @ObservationIgnored private let channel: ExtensionChannel
@@ -95,6 +96,7 @@ final class LiveAudioExtensionClient: AudioLevelSource {
         update = nil
         info = nil
         artworkID = nil
+        artworkBytes = nil
         setPlayingApplication(nil)
         guard nowPlayingWanted else { return }
         nowPlayingWanted = false
@@ -103,11 +105,12 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     }
 
     func send(_ command: PlayerCommand, current: NowPlayingInfo?) {
+        if case .seek(let seconds) = command, NowPlayingTiming.position(seconds) == nil { return }
         let playback: PlaybackCommand = switch command {
         case .togglePlayPause: PlaybackCommand(action: .togglePlayPause)
         case .next: PlaybackCommand(action: .next)
         case .previous: PlaybackCommand(action: .previous)
-        case .seek(let seconds): PlaybackCommand(action: .seek, position: max(seconds, 0))
+        case .seek(let seconds): PlaybackCommand(action: .seek, position: seconds.isFinite ? max(seconds, 0) : 0)
         case .shuffle(let on): PlaybackCommand(action: .shuffle, enabled: on)
         case .repeatMode(let mode): PlaybackCommand(action: .repeatMode, mode: mode)
         }
@@ -132,14 +135,23 @@ final class LiveAudioExtensionClient: AudioLevelSource {
         #if DIRECT_DISTRIBUTION
         if event.carries(NowPlayingEvent.self) {
             guard let playing = channel.decode(event, as: NowPlayingEvent.self), nowPlayingWanted else { return }
-            info = playing.info.map(Self.info(from:))
-            artworkID = info == nil ? nil : playing.artworkID
+            let next = playing.info.map(Self.info(from:))
+            let trackChanged = info.flatMap { old in next.map { $0.sameTrack(as: old) } } != true
+            let nextArtworkID = next == nil ? nil : playing.artworkID
+            let artworkChanged = artworkID != nextArtworkID
+            if artworkChanged || next == nil { artworkBytes = nil }
+            info = next
+            artworkID = nextArtworkID
             setPlayingApplication(info?.appBundleID)
-            update?(info, nil)
+            // A different artwork ID must clear any previous artwork. A new
+            // track sharing the exact reported ID may reuse cached bytes.
+            let data = artworkChanged ? Data() : trackChanged ? artworkBytes : nil
+            update?(info, data)
         } else if event.carries(NowPlayingArtworkEvent.self) {
             // Artwork for an earlier track can arrive late; only the current one counts.
             guard let artwork = channel.decode(event, as: NowPlayingArtworkEvent.self), nowPlayingWanted,
                   info != nil, artwork.artworkID == artworkID else { return }
+            artworkBytes = artwork.data
             update?(info, artwork.data)
         }
         #endif
@@ -171,6 +183,7 @@ final class LiveAudioExtensionClient: AudioLevelSource {
         let showed = info != nil
         info = nil
         artworkID = nil
+        artworkBytes = nil
         setPlayingApplication(nil)
         if showed { update?(nil, nil) }
         #endif
@@ -221,8 +234,8 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     static func info(from snapshot: NowPlayingSnapshot) -> NowPlayingInfo {
         NowPlayingInfo(title: snapshot.title, artist: snapshot.artist, album: snapshot.album,
                        bundleID: snapshot.bundleIdentifier, appBundleID: snapshot.applicationBundleIdentifier,
-                       playing: snapshot.playing, rate: snapshot.rate, duration: snapshot.duration,
-                       elapsed: snapshot.elapsed, timestamp: snapshot.timestamp, shuffleMode: snapshot.shuffleMode,
+                       playing: snapshot.playing, rate: NowPlayingTiming.rate(snapshot.rate), duration: NowPlayingTiming.duration(snapshot.duration),
+                       elapsed: NowPlayingTiming.position(snapshot.elapsed), timestamp: snapshot.timestamp, shuffleMode: snapshot.shuffleMode,
                        repeatMode: snapshot.repeatMode, supportedCommands: Set(snapshot.supportedCommands))
     }
     #endif

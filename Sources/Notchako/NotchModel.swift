@@ -19,17 +19,24 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     #endif
     var id: Self { self }
 
-    /// Height of each tab's content, so the liquid resizes to fit.
+    /// First-frame estimate until SwiftUI reports the actual content height.
     var bodyHeight: CGFloat {
         switch self {
         case .general: 386
         case .sounds: 276
-        case .notch: 292
+        case .notch: 268
         case .alerts: 380
-        case .music: 272
+        case .music:
+            #if EXTENSION_HOST
+            312
+            #elseif APPSTORE
+            310
+            #else
+            292
+            #endif
         case .about: 400
         #if EXTENSION_HOST
-        case .extensions: 300
+        case .extensions: 340
         #endif
         }
     }
@@ -90,6 +97,40 @@ final class NotchModel {
     var state: NotchState = .collapsed
     var page: ExpandedPage = .home
     var settingsTab: SettingsTab = .general
+    // Natural, width-dependent measurements of the actual pane contents.
+    // Kept only in memory: persisted preferences never depend on a layout pass.
+    private var settingsPaneHeights: [SettingsTab: CGFloat] = [:]
+    static let settingsTopInset: CGFloat = 6
+    static let settingsTabHeight: CGFloat = 27
+    static let settingsTabGap: CGFloat = 12
+    static let settingsScrollPadding: CGFloat = 2
+    var settingsBottomInset: CGFloat {
+        // Preserve the space inside the continuous corner even at maximum roundness.
+        max(14, ceil(prefs.cornerRadius * 0.36))
+    }
+    var settingsChromeHeight: CGFloat {
+        Self.settingsTopInset + Self.settingsTabHeight + Self.settingsTabGap
+        + Self.settingsScrollPadding + settingsBottomInset
+    }
+    var settingsBodyHeight: CGFloat {
+        let maximum = max(100, min(422, 460 - notchSize.height))
+        guard let measured = settingsPaneHeights[settingsTab] else {
+            return min(maximum, settingsTab.bodyHeight)
+        }
+        return min(maximum, max(100, ceil(measured + settingsChromeHeight)))
+    }
+
+    /// A scroll view lays out its content at its natural height, independently
+    /// of the current viewport. Only the selected pane may update our size.
+    func recordSettingsPaneHeight(_ height: CGFloat, for tab: SettingsTab) {
+        guard state == .expanded, page == .settings, settingsTab == tab,
+              height.isFinite, height > 0 else { return }
+        let measured = ceil(height)
+        guard settingsPaneHeights[tab] != measured else { return }
+        let animation: Animation? = isSnapshot || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            ? nil : .smooth(duration: 0.22)
+        withAnimation(animation) { settingsPaneHeights[tab] = measured }
+    }
     var isHovering = false
     /// Whether the tiny mirror tile is showing the live camera.
     var tinyMirrorLive = false
@@ -199,7 +240,7 @@ final class NotchModel {
             case .mirror:
                 return CGSize(width: width, height: notchSize.height + Preferences.mirrorHeight)
             case .settings:
-                return CGSize(width: max(width, 540), height: notchSize.height + settingsTab.bodyHeight)
+                return CGSize(width: max(width, 540), height: notchSize.height + settingsBodyHeight)
             case .shelf:
                 return CGSize(width: width, height: notchSize.height + Self.shelfHeight)
             }

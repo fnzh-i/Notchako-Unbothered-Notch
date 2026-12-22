@@ -51,7 +51,7 @@ scripts/direct.sh
 | `scripts/appstore-companions.sh` | `AppStore-Companions/Notchako.app`; SwiftPM scratch in `AppStore-Companions/swiftpm` |
 | `scripts/xcode-build.sh` | SwiftPM scratch and executable in `Xcode/<edition>` |
 
-`scripts/appstore.sh` and `scripts/bundle.sh` do not read it; they keep their existing output folders.
+`scripts/appstore.sh` also reads the override and otherwise uses `build/AppStore`. Signed Store packaging uses a fresh private scratch and verifies the decoded provisioning profile and packaged app. `scripts/bundle.sh` retains its existing output folder.
 
 ## Direct local packaging and signing
 
@@ -60,7 +60,7 @@ scripts/direct.sh
 scripts/direct.sh --native
 
 # Requires an installed certificate. This signs locally, with no submission.
-DIRECT_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' scripts/direct.sh
+DIRECT_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' scripts/direct.sh --native
 # Verify the canonical archive after extracting outside synced folders.
 VERIFY_DIR="$(mktemp -d)"
 ditto -x -k build/Direct/Notchako-Direct.zip "$VERIFY_DIR"
@@ -190,10 +190,10 @@ After regression/security review and release authorization, use an existing Keyc
 
 ```sh
 # Use a ZIP built with DIRECT_SIGN_IDENTITY set to Developer ID, never the ad-hoc or debug build.
-xcrun notarytool submit build/Direct/Notchako-Direct.zip --keychain-profile NOTCHAKO_NOTARY --wait
+xcrun notarytool submit build/Direct-Release/Notchako-Direct.zip --keychain-profile NOTCHAKO_NOTARY --wait
 # Continue only if the returned status is Accepted. Extract outside synced folders.
 RELEASE_DIR="$(mktemp -d)"
-ditto -x -k build/Direct/Notchako-Direct.zip "$RELEASE_DIR"
+ditto -x -k build/Direct-Release/Notchako-Direct.zip "$RELEASE_DIR"
 APP="$RELEASE_DIR/Notchako Direct.app"
 xcrun stapler staple "$APP"
 xcrun stapler validate "$APP"
@@ -201,7 +201,7 @@ codesign --verify --deep --strict "$APP"
 spctl --assess --type execute --verbose=4 "$APP"
 # Re-create the zip from this nonsynced, stapled app, preserving its ticket.
 # Then verify a downloaded clean-Mac install.
-ditto -c -k --keepParent "$APP" build/Direct/Notchako-Direct.zip
+ditto -c -k --keepParent "$APP" build/Direct-Release/Notchako-Direct.zip
 ```
 
 No notarization or Developer ID acceptance is established by local ad-hoc checks. Preserve and review the notary submission log, certificate team, app group, runtime flags, absence of debugging entitlements, and Gatekeeper results.
@@ -220,8 +220,20 @@ The graph must not declare NotchWho or the extension SDK. The built bundle inspe
 
 ## Updates
 
-App Store updates remain managed by Apple. Direct currently uses manual replacement from the official website after checking release notes and signature. There is no automatic updater, appcast or update-signing key configured. Add Sparkle or an equivalent only after a separately reviewed signed-update workflow is available; no updater dependency is introduced here. Companion apps are updated on their own; Notchako never downloads, installs or updates them.
+App Store updates remain managed by Apple. Signed Direct releases can opt into the pinned, independently verified Sparkle updater and signed appcast described in [Direct updater](Direct-Updater.md). Unconfigured builds retain manual replacement; automatic checks are opt-in and installation requires the user’s choice. Companion apps remain independently distributed and updated.
 
 ## Release gates
 
 Every edition must pass existing regressions and hardware/manual camera tests. Before any facial authentication claim for NotchWho, validate recognition/liveness model licensing, weights, calibration, false acceptance/rejection and replay spoof resistance. No model is approved merely by adding the distribution plumbing. No macOS password storage, replay, authentication database changes, private login APIs or lock-screen overlays are permitted.
+
+
+### Compiled edition verification
+
+New packages embed edition and build-configuration markers in every executable slice. The verifier requires those markers, the exact reviewed manifest/entitlement policy, matching embedded and bundled metadata, successful inspection tools and the expected signature. Existing artifacts pre-dating the markers must be rebuilt for this verifier. Default verifies a local release-configuration artifact (including ad-hoc). For local Direct debug pass `--debug`; for universal distribution pass `--release TEAM` with the intended team identifier. The Store companion candidate is local-validation only. This gate is not notarization or App Review.
+
+
+### Transactional package gates
+
+Store and Direct packaging use private staging, output locks, and verified candidate copies before replacing canonical files. Store distribution signing requires all four explicit signing inputs, an authorized profile matching the team, app identifier, expiry and signing certificate, a signed installer and verified expanded app. Local ad-hoc output cannot replace an earlier signed package. For universal Developer ID distribution, pin the SDK to its canonical repository and a full reviewed commit; local native validation stays available. A failed scanner or lock acquisition never counts as a verified package.
+
+Universal, pinned Developer ID Direct builds use `Direct-Release/` with fresh scratch; ad-hoc and signed native test builds remain in `Direct/`, and debug in `Direct-Debug/`. Local tests cannot replace the universal release archive. Output archives/packages are individually verified before publication; the convenience app is not the distribution artifact.

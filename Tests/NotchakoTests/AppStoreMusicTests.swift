@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import CoreServices
+import os
 import Testing
 @testable import Notchako
 
@@ -23,6 +24,28 @@ import Testing
         #expect(began.wait(timeout: .now() + 1) == .success)
         // An in-flight check must not schedule another permission request.
         #expect(!source.canAsk(.spotify))
+    }
+
+    @MainActor @Test func stoppedPermissionPreflightDoesNotRequestConsent() async {
+        let began = OSAllocatedUnfairLock(initialState: false)
+        let finish = DispatchSemaphore(value: 0)
+        let asked = OSAllocatedUnfairLock(initialState: false)
+        let source = ScriptedNowPlaying { _, ask in
+            if ask { asked.withLock { $0 = true }; return noErr }
+            began.withLock { $0 = true }
+            _ = finish.wait(timeout: .now() + 2)
+            return OSStatus(errAEEventWouldRequireUserConsent)
+        }
+        #expect(!source.canAsk(.spotify))
+        for _ in 0..<100 {
+            if began.withLock({ $0 }) { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(began.withLock { $0 })
+        source.stop()
+        finish.signal()
+        try? await Task.sleep(for: .milliseconds(150))
+        #expect(asked.withLock { !$0 })
     }
 
     private func fields(_ parts: String...) -> String { parts.joined(separator: "\u{1F}") }

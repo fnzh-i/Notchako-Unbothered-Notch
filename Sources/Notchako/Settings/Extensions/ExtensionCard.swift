@@ -101,7 +101,12 @@ extension ExtensionHost {
     }
 
     private static func stateLine(of status: ExtensionStatus) -> String {
-        status.permissionHint.map(\.line) ?? status.state.title
+        if let hint = status.permissionHint { return hint.line }
+        // Ready in the registry can mean installed and enabled, not a
+        // successful application-level connection. Avoid implying live audio.
+        if status.id == BrowserLiveAudioExtension.identifier, status.state == .ready,
+           status.lifecycle.link != .connected { return "Available · not connected" }
+        return status.state.title
     }
 }
 

@@ -148,7 +148,7 @@ private struct WidgetCard: View {
 
     @ViewBuilder private var content: some View {
         switch config.kind {
-        case .clock: ClockWidget(config: config)
+        case .clock: ClockWidget(config: config, isSnapshot: model.isSnapshot)
         case .music: MusicWidget(model: model, width: width, height: height)
         case .calendar: CalendarWidget(model: model, config: config)
         case .notes: NotesWidget(model: model, config: config)
@@ -400,8 +400,27 @@ private struct BarCapsule: ViewModifier {
 
 // MARK: - Clock
 
+/// The same digit-roll treatment for each numeric widget. Keep literal text in
+/// snapshots and Reduce Motion (including punctuation, leading zeros and locale
+/// formatting), with no transient or fabricated accessible values.
+struct WidgetDigits: View {
+    let text: String
+    let isSnapshot: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if isSnapshot || reduceMotion {
+            Text(verbatim: text)
+        } else {
+            FluidDigits(text, enterOnMount: true, rollOnMount: true)
+        }
+    }
+}
+
 struct ClockWidget: View {
     let config: WidgetConfig
+    let isSnapshot: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // Only ticks every second if you turned seconds on.
@@ -428,9 +447,9 @@ struct ClockWidget: View {
                 }
             case .stacked:
                 VStack(alignment: .leading, spacing: -6 * scale) {
-                    FluidDigits(t.hours, enterOnMount: true)
+                    WidgetDigits(text: t.hours, isSnapshot: isSnapshot)
                         .font(.system(size: 32 * scale, weight: .bold, design: .rounded))
-                    FluidDigits(t.rest, enterOnMount: true)
+                    WidgetDigits(text: t.rest, isSnapshot: isSnapshot)
                         .font(.system(size: 32 * scale, weight: .bold, design: .rounded))
                         .foregroundStyle(.white.opacity(0.5))
                     if let dateText { label(dateText, size: 11).padding(.top, 8 * scale) }
@@ -442,7 +461,7 @@ struct ClockWidget: View {
                     if let dateText { label(dateText, size: 12) }
                 }
             case .minimal:
-                FluidDigits(t.main, enterOnMount: true)
+                WidgetDigits(text: t.main, isSnapshot: isSnapshot)
                     .font(.system(size: 42 * scale, weight: .light, design: .rounded))
                     .monospacedDigit()
             }
@@ -456,7 +475,7 @@ struct ClockWidget: View {
     private func time(_ t: ClockText, size: CGFloat) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
             // Each digit rolls on its own, so only the ones that changed move.
-            FluidDigits(t.main, enterOnMount: true)
+            WidgetDigits(text: t.main, isSnapshot: isSnapshot)
                 .font(.system(size: size * scale, weight: .semibold, design: .rounded))
                 .monospacedDigit()
             if let ampm = t.ampm {
@@ -469,7 +488,10 @@ struct ClockWidget: View {
     }
 
     private func label(_ text: String, size: CGFloat) -> some View {
-        FluidText(text, mode: .word)
+        Group {
+            if isSnapshot || reduceMotion { Text(verbatim: text) }
+            else { FluidText(text, mode: .word) }
+        }
             .font(.system(size: size * max(scale, 0.9), weight: .medium))
             .foregroundStyle(.secondary)
     }
@@ -536,9 +558,8 @@ private struct CalendarWidget: View {
                     Text(now.formatted(.dateTime.weekday(.abbreviated)).uppercased())
                         .font(.system(size: 10, weight: .bold, design: .rounded))
                         .foregroundStyle(Color(red: 1, green: 0.35, blue: 0.33))
-                    Text(now.formatted(.dateTime.day()))
+                    WidgetDigits(text: now.formatted(.dateTime.day()), isSnapshot: model.isSnapshot)
                         .font(.system(size: 30, weight: .semibold, design: .rounded))
-                        .contentTransition(.numericText())
                     if config.size == .small { smallSummary(now) }
                 }
                 if config.size != .small {

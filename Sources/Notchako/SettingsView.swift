@@ -9,27 +9,28 @@ struct NotchSettingsView: View {
     @Namespace private var tabHighlight
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: NotchModel.settingsTabGap) {
             #if EXTENSION_HOST
             ScrollView(.horizontal) {
                 tabs
             }
             .scrollIndicators(.hidden)
             .fixedSize(horizontal: false, vertical: true)
+            .frame(height: NotchModel.settingsTabHeight)
             #else
-            tabs
+            tabs.frame(height: NotchModel.settingsTabHeight)
             #endif
 
             ZStack(alignment: .top) {
                 switch model.settingsTab {
-                case .general: GeneralPane(prefs: model.prefs).transition(.settingsPane)
-                case .notch: NotchPane(prefs: model.prefs).transition(.settingsPane)
-                case .music: MusicPane(model: model).transition(.settingsPane)
-                case .sounds: SoundsPane(prefs: model.prefs).transition(.settingsPane)
-                case .alerts: AlertsPane(model: model).transition(.settingsPane)
-                case .about: AboutPane().transition(.settingsPane)
+                case .general: adaptivePane(.general) { GeneralPane(prefs: model.prefs) }.transition(.settingsPane)
+                case .notch: adaptivePane(.notch) { NotchPane(prefs: model.prefs) }.transition(.settingsPane)
+                case .music: adaptivePane(.music) { MusicPane(model: model) }.transition(.settingsPane)
+                case .sounds: adaptivePane(.sounds) { SoundsPane(prefs: model.prefs) }.transition(.settingsPane)
+                case .alerts: adaptivePane(.alerts) { AlertsPane(model: model) }.transition(.settingsPane)
+                case .about: adaptivePane(.about) { AboutPane() }.transition(.settingsPane)
                 #if EXTENSION_HOST
-                case .extensions: ExtensionsPane(host: model.extensions).transition(.settingsPane)
+                case .extensions: adaptivePane(.extensions) { ExtensionsPane(host: model.extensions) }.transition(.settingsPane)
                 #endif
                 }
             }
@@ -37,8 +38,25 @@ struct NotchSettingsView: View {
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 18)
-        .padding(.top, 6)
-        .padding(.bottom, 14)
+        .padding(.top, NotchModel.settingsTopInset)
+        .padding(.bottom, model.settingsBottomInset)
+    }
+
+    /// Every pane reports its intrinsic height, not the viewport height. The
+    /// notch follows that measurement; a long pane remains scrollable at the cap.
+    private func adaptivePane<Content: View>(_ tab: SettingsTab, @ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    ceil(proxy.size.height)
+                } action: { height in
+                    model.recordSettingsPaneHeight(height, for: tab)
+                }
+                .padding(.bottom, NotchModel.settingsScrollPadding)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private var tabs: some View {
@@ -138,7 +156,7 @@ private struct NotchPane: View {
     }
 }
 
-private struct MusicPane: View {
+struct MusicPane: View {
     let model: NotchModel
 
     var body: some View {
@@ -164,6 +182,8 @@ private struct MusicPane: View {
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .foregroundStyle(.white.opacity(0.45))
                 .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(status)
             #if EXTENSION_HOST
             // The live bars need system audio, which this build leaves to the
             // Browser Live Audio extension. In Direct it also follows browsers;
@@ -270,50 +290,47 @@ private struct AlertsPane: View {
     }
     var body: some View {
         @Bindable var prefs = model.prefs
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                Card {
-                    Row("Dynamic Charging") { LiquidToggle(isOn: $prefs.dynamicCharging) }
-                    Row("Charger connected") { LiquidToggle(isOn: $prefs.chargingAlert) }
-                    Row("Full Battery Notification") { LiquidToggle(isOn: $prefs.fullChargeAlert) }
-                    Row("Low battery") { LiquidToggle(isOn: $prefs.lowBatteryAlert) }
-                    Row("Warn at") { LiquidStepper(value: $prefs.lowBatteryThreshold, range: 5...50, step: 5, suffix: "%") }
-                    Row("Charging Presentation Duration", detail: seconds(prefs.peekDuration, decimals: 1)) {
-                        LiquidSlider(value: $prefs.peekDuration, range: 1...10)
-                    }
-                }
-                Card {
-                    Row("Animated Battery Fill") { LiquidToggle(isOn: $prefs.animatedBatteryFill) }
-                    Row("Dynamic Battery Colors") { LiquidToggle(isOn: $prefs.dynamicBatteryColors) }
-                    Row("Rolling Percentage Animation") { LiquidToggle(isOn: $prefs.rollingBatteryPercentage) }
-                    Row("Charging Energy Effect") { LiquidToggle(isOn: $prefs.chargingEnergyEffect) }
-                    Row("Show Estimated Time Until Full") { LiquidToggle(isOn: $prefs.showTimeToFull) }
-                    Row("Charging Milestone Notifications") { LiquidToggle(isOn: $prefs.chargingMilestones) }
-                    Row("Playful Charging Messages") { LiquidToggle(isOn: $prefs.playfulChargingMessages) }
-                    Row("Expanded Presentation") { LiquidToggle(isOn: $prefs.expandedCharging) }
-                    Row("Keep Battery Visible While Charging") { LiquidToggle(isOn: $prefs.keepBatteryWhileCharging) }
-                }
-                Card {
-                    Text("Battery preview · Simulated").font(.system(size: 12, weight: .semibold))
-                    ChargingPresentation(info: previewInfo, prefs: prefs, expanded: prefs.expandedCharging,
-                                         visible: previewVisible && !model.displaySleeping)
-                        .frame(maxWidth: .infinity).padding(.vertical, 10)
-                        .onScrollVisibilityChange { previewVisible = $0 }
-                    Row("Percentage", detail: "\(Int(previewPercent))%") {
-                        LiquidSlider(value: $previewPercent, range: 0...100)
-                    }
-                    Picker("State", selection: $previewState) {
-                        Text("On battery").tag(BatteryInfo.State.discharging)
-                        Text("Charging").tag(BatteryInfo.State.charging)
-                        Text("Plugged in").tag(BatteryInfo.State.pluggedIn)
-                        Text("Full").tag(BatteryInfo.State.fullyCharged)
-                    }
-                    .pickerStyle(.segmented)
-                    Text("Preview controls only. Your Mac's battery settings are unchanged.")
-                        .font(.system(size: 10)).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 10) {
+            Card {
+                Row("Dynamic Charging") { LiquidToggle(isOn: $prefs.dynamicCharging) }
+                Row("Charger connected") { LiquidToggle(isOn: $prefs.chargingAlert) }
+                Row("Full Battery Notification") { LiquidToggle(isOn: $prefs.fullChargeAlert) }
+                Row("Low battery") { LiquidToggle(isOn: $prefs.lowBatteryAlert) }
+                Row("Warn at") { LiquidStepper(value: $prefs.lowBatteryThreshold, range: 5...50, step: 5, suffix: "%") }
+                Row("Charging Presentation Duration", detail: seconds(prefs.peekDuration, decimals: 1)) {
+                    LiquidSlider(value: $prefs.peekDuration, range: 1...10)
                 }
             }
-            .padding(.bottom, 12)
+            Card {
+                Row("Animated Battery Fill") { LiquidToggle(isOn: $prefs.animatedBatteryFill) }
+                Row("Dynamic Battery Colors") { LiquidToggle(isOn: $prefs.dynamicBatteryColors) }
+                Row("Rolling Percentage Animation") { LiquidToggle(isOn: $prefs.rollingBatteryPercentage) }
+                Row("Charging Energy Effect") { LiquidToggle(isOn: $prefs.chargingEnergyEffect) }
+                Row("Show Estimated Time Until Full") { LiquidToggle(isOn: $prefs.showTimeToFull) }
+                Row("Charging Milestone Notifications") { LiquidToggle(isOn: $prefs.chargingMilestones) }
+                Row("Playful Charging Messages") { LiquidToggle(isOn: $prefs.playfulChargingMessages) }
+                Row("Expanded Presentation") { LiquidToggle(isOn: $prefs.expandedCharging) }
+                Row("Keep Battery Visible While Charging") { LiquidToggle(isOn: $prefs.keepBatteryWhileCharging) }
+            }
+            Card {
+                Text("Battery preview · Simulated").font(.system(size: 12, weight: .semibold))
+                ChargingPresentation(info: previewInfo, prefs: prefs, expanded: prefs.expandedCharging,
+                                     visible: previewVisible && !model.displaySleeping)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .onScrollVisibilityChange { previewVisible = $0 }
+                Row("Percentage", detail: "\(Int(previewPercent))%") {
+                    LiquidSlider(value: $previewPercent, range: 0...100)
+                }
+                Picker("State", selection: $previewState) {
+                    Text("On battery").tag(BatteryInfo.State.discharging)
+                    Text("Charging").tag(BatteryInfo.State.charging)
+                    Text("Plugged in").tag(BatteryInfo.State.pluggedIn)
+                    Text("Full").tag(BatteryInfo.State.fullyCharged)
+                }
+                .pickerStyle(.segmented)
+                Text("Preview controls only. Your Mac's battery settings are unchanged.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+            }
         }
         .onChange(of: prefs.keepBatteryWhileCharging) { model.chargingPreferencesChanged() }
         .onChange(of: prefs.dynamicCharging) { model.chargingPreferencesChanged() }
@@ -340,6 +357,9 @@ private struct AboutPane: View {
                 }
             }
             .padding(.top, 6)
+            #if DIRECT_UPDATER
+            DirectUpdateSettings().padding(.top, 6)
+            #endif
             PrivacyCard().padding(.top, 6)
             NotakoNote().padding(.top, 8)
         }
@@ -349,6 +369,13 @@ private struct AboutPane: View {
 
 /// Local first: what Notchako does (and doesn't do) with your stuff.
 private struct PrivacyCard: View {
+    private var privacyDescription: String {
+        #if DIRECT_UPDATER
+        "Your shelf, notes, layouts and settings stay on this Mac. No accounts or tracking. Update checks contact GitHub when enabled or requested; no system profiling."
+        #else
+        "Your shelf, notes, layouts and settings stay on this Mac. No accounts, no tracking, and no data is ever collected or sent anywhere."
+        #endif
+    }
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "lock.shield.fill")
@@ -357,7 +384,7 @@ private struct PrivacyCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Local first and private")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
-                Text("Your shelf, notes, layouts and settings stay on this Mac. No accounts, no tracking, and no data is ever collected or sent anywhere.")
+                Text(privacyDescription)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.white.opacity(0.55))
                     .fixedSize(horizontal: false, vertical: true)

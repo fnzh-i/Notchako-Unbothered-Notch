@@ -8,6 +8,14 @@ import Testing
         return FluidDigits.slots(b).filter { old[$0.id] != $0.character }.map(\.id).sorted()
     }
 
+    @Test func numericEntrancePreservesLeadingZerosSymbolsAndMissingData() {
+        let slots = FluidDigits.slots("09:05%")
+        #expect(slots.compactMap { FluidDigits.reelDigit($0.character) } == [0, 9, 0, 5])
+        for literal in [":", "%", "–", "—", "٠", "AM", "", "10"] {
+            #expect(FluidDigits.reelDigit(literal) == nil)
+        }
+    }
+
     @Test func onlyTheSecondsRollWhenOnlySecondsChange() {
         #expect(rolling("4:03:12", "4:03:13") == [0])
     }

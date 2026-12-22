@@ -161,6 +161,109 @@ import NotchWhoContract
             #expect(abs(a.0 - b.0) + abs(a.1 - b.1) + abs(a.2 - b.2) < 0.01)
         }
     }
+    // Check actual rendered pixels, not just the decoded value: a full green
+    // charging glyph at 15% must fail even when the numeric label is correct.
+    @Test(arguments: [0, 15, 16, 50, 80, 100])
+    func chargingIconRendersProportionalFill(_ percent: Int) throws {
+        let p = preferences()
+        p.dynamicBatteryColors = false
+        for charging in [false, true] {
+            for dynamic in [false, true] {
+                p.dynamicCharging = dynamic
+                let renderer = ImageRenderer(content: DynamicBatteryView(info: info(percent, charging), prefs: p, visible: false)
+                    .foregroundStyle(.white).background(.black))
+                renderer.scale = 4
+                let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+                #expect(bitmap.pixelsWide == 160)
+                #expect(bitmap.pixelsHigh == 72)
+                // Scan interior rows excluding the outline; the green fill
+                // has 30 points of available width (36 less two 3pt insets).
+                let rows = (18...24).map { y in
+                    (12..<132).filter { x in
+                        guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                        return c.greenComponent > c.redComponent + 0.15 && c.greenComponent > c.blueComponent + 0.15
+                    }
+                }
+                let widest = try #require(rows.max(by: { $0.count < $1.count }))
+                let expected = 120.0 * Double(percent) / 100
+                // The overlay bolt and rounded antialiasing can obscure a few
+                // pixels; they must never extend the green fill to the right.
+                #expect(Double(widest.count) <= expected + 2)
+                #expect(Double(widest.count) >= max(expected * 0.6, expected - 18))
+                if let last = widest.last { #expect(Double(last) < 12 + expected + 2) }
+            }
+        }
+    }
+
+    @Test func entranceRollDoesNotReplaceStaticOrUnavailablePercentage() throws {
+        func render(_ value: BatteryInfo, animated: Bool) throws -> Data {
+            let renderer = ImageRenderer(content: BatteryPercentage(info: value, animated: animated,
+                                                                    width: nil, rollOnMount: true)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white).background(.black))
+            renderer.scale = 4
+            let image = try #require(renderer.cgImage)
+            return try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        }
+        var lowPower = info(15)
+        lowPower.lowPowerMode = true
+        var unavailable = info(15)
+        unavailable.availability = .unavailable
+        #expect(!BatteryPercentage.shouldRoll(animated: true, reduceMotion: true, info: info(15)))
+        #expect(!BatteryPercentage.shouldRoll(animated: false, reduceMotion: false, info: info(100)))
+        #expect(BatteryPercentage.shouldRoll(animated: true, reduceMotion: false, info: info(15)))
+        for value in [lowPower, unavailable] {
+            #expect(!BatteryPercentage.shouldRoll(animated: true, reduceMotion: false, info: value))
+            let rolled = try render(value, animated: true)
+            let staticValue = try render(value, animated: false)
+            #expect(rolled == staticValue)
+        }
+    }
+
+    @Test(arguments: [15, 21, 50, 100])
+    func compactBadgeKeepsPercentageLeftAndIconSmall(_ percent: Int) throws {
+        let p = preferences()
+        p.dynamicBatteryColors = true // compact charging tint remains green
+        let renderer = ImageRenderer(content: BatteryBadge(info: info(percent), prefs: p, visible: false)
+            .foregroundStyle(.white).background(.black))
+        renderer.scale = 4
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        #expect(bitmap.pixelsWide < 260)
+        #expect(bitmap.pixelsHigh <= 76)
+        let green = (0..<bitmap.pixelsWide).filter { x in
+            (0..<bitmap.pixelsHigh).contains { y in
+                guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                return c.greenComponent > c.redComponent + 0.15 && c.greenComponent > c.blueComponent + 0.15
+            }
+        }
+        let first = try #require(green.first)
+        let last = try #require(green.last)
+        #expect(first > bitmap.pixelsWide / 2) // all green pixels are right of the label
+        #expect(last - first < 84) // original approx. 20pt glyph, not the large 40pt glyph
+        let icon = ImageRenderer(content: DynamicBatteryView(info: info(percent), prefs: p, visible: false, compact: true)
+            .foregroundStyle(.white).background(.black))
+        icon.scale = 4
+        let glyph = NSBitmapImageRep(cgImage: try #require(icon.cgImage))
+        #expect(glyph.pixelsHigh == 40)
+        #expect(glyph.pixelsWide == 82)
+        // Interior rows exclude the green outline. Fill must never extend past
+        // the actual percentage, even with the compact charging bolt visible.
+        let rows = (10...14).map { y in
+            (6..<66).filter { x in
+                guard let c = glyph.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                return c.greenComponent > c.redComponent + 0.15 && c.greenComponent > c.blueComponent + 0.15
+            }
+        }
+        let widest = try #require(rows.max(by: { $0.count < $1.count }))
+        let expected = 60.0 * Double(percent) / 100
+        #expect(Double(widest.count) >= max(expected * 0.6, expected - 12))
+        if let lastFill = widest.last { #expect(Double(lastFill) < 6 + expected + 2) }
+        if let output = ProcessInfo.processInfo.environment["NOTCHAKO_COMPACT_BATTERY_SNAPSHOT"] {
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            try data.write(to: URL(fileURLWithPath: output).appendingPathComponent("badge-\(percent).png"))
+        }
+    }
+
     @Test func presentationsRenderAllStatesAndAccessibilityModes() throws {
         let p = preferences()
         for state in [info(0, false, false), info(45), info(80, false), info(97, false, true, charged: true),

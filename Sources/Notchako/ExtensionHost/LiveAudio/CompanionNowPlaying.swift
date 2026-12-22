@@ -13,6 +13,8 @@ final class CompanionNowPlaying: NowPlayingSource {
     private let companion: LiveAudioExtensionClient
     private let fallback: NowPlayingSource
     private var feed = Feed.none
+    private var fallbackGeneration: UInt64 = 0
+    private var companionInfo: NowPlayingInfo?
     private var update: (@MainActor (NowPlayingInfo?, Data?) -> Void)?
 
     init(companion: LiveAudioExtensionClient, fallback: NowPlayingSource? = nil) {
@@ -27,16 +29,19 @@ final class CompanionNowPlaying: NowPlayingSource {
         self.update = update
         guard feed == .none else { return }
         companion.onConnectionChange = { [weak self] connected in self?.connectionChanged(connected) }
+        if companion.isConnected { feed = .companion } else { startFallback() }
         // Always ask the companion: that is what makes it wanted while it is on.
         companion.start { [weak self] info, artwork in
             guard let self, self.feed == .companion else { return }
+            self.companionInfo = info
             self.update?(info, artwork)
         }
-        if companion.isConnected { feed = .companion } else { startFallback() }
     }
 
     func stop() {
         feed = .none
+        fallbackGeneration &+= 1
+        companionInfo = nil
         update = nil
         companion.onConnectionChange = nil
         companion.stop()
@@ -45,7 +50,9 @@ final class CompanionNowPlaying: NowPlayingSource {
 
     func send(_ command: PlayerCommand, current: NowPlayingInfo?) {
         switch feed {
-        case .companion: companion.send(command, current: current)
+        case .companion:
+            guard let actual = companionInfo, current.map({ $0.sameTrack(as: actual) }) ?? true else { return }
+            companion.send(command, current: current)
         case .fallback: fallback.send(command, current: current)
         case .none: break
         }
@@ -53,8 +60,10 @@ final class CompanionNowPlaying: NowPlayingSource {
 
     private func startFallback() {
         feed = .fallback
+        fallbackGeneration &+= 1
+        let generation = fallbackGeneration
         fallback.start { [weak self] info, artwork in
-            guard let self, self.feed == .fallback else { return }
+            guard let self, self.feed == .fallback, self.fallbackGeneration == generation else { return }
             self.update?(info, artwork)
         }
     }
@@ -64,10 +73,14 @@ final class CompanionNowPlaying: NowPlayingSource {
         if connected {
             guard feed != .companion else { return }
             // The companion sends what is playing as soon as it hears the subscription.
-            fallback.stop()
             feed = .companion
+            fallbackGeneration &+= 1
+            companionInfo = nil
+            fallback.stop()
+            update?(nil, nil)
         } else if feed == .companion {
             // The client already cleared what it showed.
+            companionInfo = nil
             startFallback()
         }
     }

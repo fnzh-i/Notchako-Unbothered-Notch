@@ -43,6 +43,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         battery.onDisplaySleep = { [weak model] sleeping in model?.displaySleeping = sleeping }
         battery.start()
         model.startMusic()
+        #if DIRECT_UPDATER
+        DirectUpdater.shared.startConfigured()
+        #endif
         AirDrop.cleanUp()
         // Wait for the notch to appear on screen, then say hello.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [model] in model.launchHaptic() }
