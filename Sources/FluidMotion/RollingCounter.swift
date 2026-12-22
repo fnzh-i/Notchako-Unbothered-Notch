@@ -19,6 +19,7 @@ public struct RollingCounter: View {
     @Environment(\.locale) private var locale
     @State private var units: Double?
     @State private var hasEntered = false
+    @State private var entranceGeneration = 0
 
     public init(value: Double?, precision: Int = 0, prefix: String = "", suffix: String = "",
                 grouping: Bool = true, trigger: FluidTrigger = .mount, replayToken: Int = 0,
@@ -69,6 +70,10 @@ public struct RollingCounter: View {
         }
         .onChange(of: targetUnits) { _, new in update(to: new) }
         .onChange(of: replayToken) { enter() }
+        .onChange(of: skipMotion) { _, nowSkipping in
+            if nowSkipping { settle(to: targetUnits) }
+        }
+        .onDisappear { entranceGeneration &+= 1 }
     }
 
     private var accessibleText: String {
@@ -87,6 +92,8 @@ public struct RollingCounter: View {
     private func enter() {
         guard let target = targetUnits else { return }   // wait for real data
         hasEntered = true
+        entranceGeneration &+= 1
+        let generation = entranceGeneration
         var reset = Transaction()
         reset.disablesAnimations = true
         if skipMotion || target == startUnits {
@@ -98,18 +105,27 @@ public struct RollingCounter: View {
             .delay(config.entrance.initialDelayMs / 1000)
         // Next run-loop turn, so the reset to the start value is drawn first.
         DispatchQueue.main.async {
+            guard entranceGeneration == generation else { return }
             withAnimation(animation) { units = target }
         }
     }
 
+    private func settle(to value: Double?) {
+        entranceGeneration &+= 1
+        var reset = Transaction()
+        reset.disablesAnimations = true
+        withTransaction(reset) { units = value }
+    }
+
     private func update(to new: Double?) {
-        guard let new else { return }                 // became unavailable → placeholder
+        guard let new else { settle(to: nil); return } // unavailable → real placeholder
+        entranceGeneration &+= 1
         if waitsForEntrance {
             if trigger == .mount { enter() }          // data arrived after mount
             return
         }
         if skipMotion || units == nil {
-            units = new
+            settle(to: new)
         } else {
             // Starts from the current on-screen value, even mid-animation.
             withAnimation(config.numbers.easing.animation(duration: config.numbers.updateDurationMs / 1000)) {

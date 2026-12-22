@@ -119,11 +119,18 @@ struct BatteryPercentage: View {
     let info: BatteryInfo
     let animated: Bool
     var width: CGFloat? = 43
+    /// Only the normal expanded badge opts into an entrance roll. Charging peeks and previews do not.
+    var rollOnMount = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var text: String { info.reportedPercent.map { "\($0)%" } ?? "—" }
+    static func shouldRoll(animated: Bool, reduceMotion: Bool, info: BatteryInfo) -> Bool {
+        animated && !reduceMotion && !info.lowPowerMode && info.reportedPercent != nil
+    }
     var body: some View {
         Group {
-            if animated {
-                FluidDigits(text).fluidMotion(Self.config)
+            if Self.shouldRoll(animated: animated, reduceMotion: reduceMotion, info: info) {
+                FluidDigits(text, enterOnMount: rollOnMount, rollOnMount: rollOnMount)
+                    .fluidMotion(Self.config)
             } else { Text(text) }
         }
         .monospacedDigit()

@@ -195,6 +195,31 @@ import NotchWhoContract
         }
     }
 
+    @Test func entranceRollDoesNotReplaceStaticOrUnavailablePercentage() throws {
+        func render(_ value: BatteryInfo, animated: Bool) throws -> Data {
+            let renderer = ImageRenderer(content: BatteryPercentage(info: value, animated: animated,
+                                                                    width: nil, rollOnMount: true)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white).background(.black))
+            renderer.scale = 4
+            let image = try #require(renderer.cgImage)
+            return try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        }
+        var lowPower = info(15)
+        lowPower.lowPowerMode = true
+        var unavailable = info(15)
+        unavailable.availability = .unavailable
+        #expect(!BatteryPercentage.shouldRoll(animated: true, reduceMotion: true, info: info(15)))
+        #expect(!BatteryPercentage.shouldRoll(animated: false, reduceMotion: false, info: info(100)))
+        #expect(BatteryPercentage.shouldRoll(animated: true, reduceMotion: false, info: info(15)))
+        for value in [lowPower, unavailable] {
+            #expect(!BatteryPercentage.shouldRoll(animated: true, reduceMotion: false, info: value))
+            let rolled = try render(value, animated: true)
+            let staticValue = try render(value, animated: false)
+            #expect(rolled == staticValue)
+        }
+    }
+
     @Test(arguments: [15, 21, 50, 100])
     func compactBadgeKeepsPercentageLeftAndIconSmall(_ percent: Int) throws {
         let p = preferences()

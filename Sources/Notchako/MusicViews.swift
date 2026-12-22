@@ -38,7 +38,7 @@ struct MusicPlayerView: View {
                     }
 
                     if let duration = info.playableDuration {
-                        ProgressRow(info: info, duration: duration, accent: accent) { player.seek(to: $0) }
+                        ProgressRow(info: info, duration: duration, accent: accent, isSnapshot: model.isSnapshot) { player.seek(to: $0) }
                     }
 
                     Controls(model: model, info: info, accent: accent)
@@ -94,6 +94,7 @@ private struct ProgressRow: View {
     let info: NowPlayingInfo
     let duration: Double
     let accent: Color
+    let isSnapshot: Bool
     let seek: (Double) -> Void
     @State private var dragFraction: Double?
 
@@ -103,7 +104,7 @@ private struct ProgressRow: View {
             let elapsed = info.elapsed(at: context.date) ?? 0
             let fraction = dragFraction ?? NowPlayingTiming.fraction(elapsed / duration)
             HStack(spacing: 8) {
-                Text(Self.time(fraction * duration))
+                WidgetDigits(text: Self.time(fraction * duration), isSnapshot: isSnapshot)
                 GeometryReader { g in
                     let thickness: CGFloat = dragFraction == nil ? 4 : 7
                     ZStack(alignment: .leading) {
@@ -122,7 +123,7 @@ private struct ProgressRow: View {
                     .animation(.spring(response: 0.25, dampingFraction: 0.65), value: dragFraction == nil)
                 }
                 .frame(height: 12)
-                Text("-" + Self.time(duration - fraction * duration))
+                WidgetDigits(text: "-" + Self.time(duration - fraction * duration), isSnapshot: isSnapshot)
             }
             .font(.system(size: 10, weight: .semibold).monospacedDigit())
             .foregroundStyle(.white.opacity(0.55))

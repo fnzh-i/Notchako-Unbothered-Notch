@@ -91,14 +91,14 @@ struct NotchView: View {
             } else {
                 PeekView(kind: model.peekKind, battery: model.battery,
                          notchWidth: model.notchSize.width, totalWidth: model.size.width,
-                         prefs: model.prefs, visible: !model.displaySleeping, hardwareHeight: model.notchSize.height)
+                         prefs: model.prefs, visible: !model.displaySleeping && !model.isSnapshot, hardwareHeight: model.notchSize.height)
                     .frame(height: model.size.height)
                     .transition(.notchContent)
             }
             #else
             PeekView(kind: model.peekKind, battery: model.battery,
                      notchWidth: model.notchSize.width, totalWidth: model.size.width,
-                         prefs: model.prefs, visible: !model.displaySleeping, hardwareHeight: model.notchSize.height)
+                         prefs: model.prefs, visible: !model.displaySleeping && !model.isSnapshot, hardwareHeight: model.notchSize.height)
                 .frame(height: model.size.height)
                 .transition(.notchContent)
             #endif
@@ -260,7 +260,9 @@ private struct TopStrip: View {
                     page == .settings ? model.closeSettings() : model.openSettings()
                 }
                 if let b = model.battery {
-                    BatteryBadge(info: b, prefs: model.prefs, visible: !model.displaySleeping).padding(.leading, 6)
+                    BatteryBadge(info: b, prefs: model.prefs,
+                                 visible: !model.displaySleeping && !model.isSnapshot,
+                                 rollOnMount: !model.isSnapshot).padding(.leading, 6)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -527,10 +529,11 @@ struct BatteryBadge: View {
     let info: BatteryInfo
     let prefs: Preferences
     let visible: Bool
+    var rollOnMount = false
     var body: some View {
         HStack(spacing: 6) {
             BatteryPercentage(info: info, animated: prefs.dynamicCharging && prefs.rollingBatteryPercentage && visible,
-                              width: nil)
+                              width: nil, rollOnMount: rollOnMount)
             DynamicBatteryView(info: info, prefs: prefs, visible: visible && prefs.dynamicCharging, compact: true)
         }
         .font(.system(size: 13, weight: .semibold))
