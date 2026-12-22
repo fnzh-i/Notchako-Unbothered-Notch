@@ -27,34 +27,44 @@ struct DynamicBatteryView: View {
     let info: BatteryInfo
     let prefs: Preferences
     var visible = true
+    var compact = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
 
     private var motion: Bool { prefs.dynamicCharging && !reduceMotion && visible && !info.lowPowerMode }
     private var active: Bool { motion && appeared && prefs.chargingEnergyEffect && info.state == .charging }
+    private var compactTint: Color {
+        switch info.state {
+        case .charging, .fullyCharged: .green
+        case .discharging: (info.reportedPercent ?? 100) <= 20 ? .red : .primary
+        default: .primary
+        }
+    }
+    private var outline: Color { compact ? compactTint : .primary.opacity(0.65) }
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: compact ? 1 : 2) {
             ZStack {
-                RoundedRectangle(cornerRadius: 4).strokeBorder(.primary.opacity(0.65), lineWidth: 1.3)
+                RoundedRectangle(cornerRadius: compact ? 2.5 : 4).strokeBorder(outline, lineWidth: compact ? 1 : 1.3)
                 GeometryReader { g in
                     BatteryFill(fraction: info.reportedPercent == nil ? 0 : info.fraction,
-                                dynamicColor: prefs.dynamicBatteryColors,
+                                dynamicColor: !compact && prefs.dynamicBatteryColors,
                                 colorPercent: Double(info.reportedPercent ?? 0), energy: active,
-                                animateColor: motion && prefs.dynamicBatteryColors)
+                                animateColor: !compact && motion && prefs.dynamicBatteryColors,
+                                baseColor: compact ? compactTint : .green, cornerRadius: compact ? 1 : 2)
                         .frame(width: g.size.width, height: g.size.height)
                 }
-                .padding(3)
+                .padding(compact ? 1.5 : 3)
                 if info.state == .charging || info.state == .fullyCharged || info.state == .pluggedIn {
                     Image(systemName: info.state == .fullyCharged ? "checkmark" : info.state == .charging ? "bolt.fill" : "pause.fill")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.system(size: compact ? 6.5 : 10, weight: .bold))
                         .foregroundStyle(.primary)
                         .shadow(color: .black.opacity(0.6), radius: 1)
                         .contentTransition(.symbolEffect(.replace))
                         .transition(.scale(scale: 0.7).combined(with: .opacity))
                 }
             }
-            .frame(width: 36, height: 18)
-            RoundedRectangle(cornerRadius: 1).fill(.primary.opacity(0.65)).frame(width: 2, height: 7)
+            .frame(width: compact ? 18 : 36, height: compact ? 10 : 18)
+            RoundedRectangle(cornerRadius: 1).fill(outline).frame(width: compact ? 1.5 : 2, height: compact ? 4 : 7)
         }
         .animation(motion && prefs.animatedBatteryFill ? .easeInOut(duration: 0.65) : nil, value: info.fraction)
         .animation(motion ? .easeInOut(duration: 0.25) : nil, value: info.state)
@@ -75,6 +85,8 @@ private struct BatteryFill: View, Animatable {
     var colorPercent: Double
     var energy: Bool
     var animateColor: Bool
+    var baseColor: Color
+    var cornerRadius: CGFloat
     var animatableData: Double {
         get { fraction }
         set { fraction = newValue }
@@ -82,8 +94,8 @@ private struct BatteryFill: View, Animatable {
     var body: some View {
         GeometryReader { g in
             let fillWidth = g.size.width * min(1, max(0, fraction))
-            RoundedRectangle(cornerRadius: 2)
-                .fill(dynamicColor ? BatteryPalette.color(colorPercent) : .green)
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .fill(dynamicColor ? BatteryPalette.color(colorPercent) : baseColor)
                 .animation(animateColor ? .easeInOut(duration: 0.6) : nil, value: colorPercent)
                 .frame(width: fillWidth, height: g.size.height)
                 .overlay {
@@ -97,7 +109,7 @@ private struct BatteryFill: View, Animatable {
                         }
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 2))
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -106,6 +118,7 @@ private struct BatteryFill: View, Animatable {
 struct BatteryPercentage: View {
     let info: BatteryInfo
     let animated: Bool
+    var width: CGFloat? = 43
     private var text: String { info.reportedPercent.map { "\($0)%" } ?? "—" }
     var body: some View {
         Group {
@@ -114,7 +127,7 @@ struct BatteryPercentage: View {
             } else { Text(text) }
         }
         .monospacedDigit()
-        .frame(width: 43, alignment: .trailing)
+        .frame(width: width, alignment: .trailing)
     }
     private static var config: FluidMotionConfig {
         var c = FluidMotionConfig.notch

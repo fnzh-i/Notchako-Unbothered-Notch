@@ -523,16 +523,18 @@ struct NotchButton<Icon: View>: View {
     }
 }
 
-private struct BatteryBadge: View {
+struct BatteryBadge: View {
     let info: BatteryInfo
     let prefs: Preferences
     let visible: Bool
     var body: some View {
-        HStack(spacing: 5) {
-            DynamicBatteryView(info: info, prefs: prefs, visible: visible && prefs.dynamicCharging)
-            BatteryPercentage(info: info, animated: prefs.dynamicCharging && prefs.rollingBatteryPercentage && visible)
-                .font(.system(size: 11, weight: .semibold))
+        HStack(spacing: 6) {
+            BatteryPercentage(info: info, animated: prefs.dynamicCharging && prefs.rollingBatteryPercentage && visible,
+                              width: nil)
+            DynamicBatteryView(info: info, prefs: prefs, visible: visible && prefs.dynamicCharging, compact: true)
         }
+        .font(.system(size: 13, weight: .semibold))
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 

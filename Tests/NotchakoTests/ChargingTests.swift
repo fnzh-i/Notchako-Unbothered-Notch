@@ -195,6 +195,50 @@ import NotchWhoContract
         }
     }
 
+    @Test(arguments: [15, 21, 50, 100])
+    func compactBadgeKeepsPercentageLeftAndIconSmall(_ percent: Int) throws {
+        let p = preferences()
+        p.dynamicBatteryColors = true // compact charging tint remains green
+        let renderer = ImageRenderer(content: BatteryBadge(info: info(percent), prefs: p, visible: false)
+            .foregroundStyle(.white).background(.black))
+        renderer.scale = 4
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        #expect(bitmap.pixelsWide < 260)
+        #expect(bitmap.pixelsHigh <= 76)
+        let green = (0..<bitmap.pixelsWide).filter { x in
+            (0..<bitmap.pixelsHigh).contains { y in
+                guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                return c.greenComponent > c.redComponent + 0.15 && c.greenComponent > c.blueComponent + 0.15
+            }
+        }
+        let first = try #require(green.first)
+        let last = try #require(green.last)
+        #expect(first > bitmap.pixelsWide / 2) // all green pixels are right of the label
+        #expect(last - first < 84) // original approx. 20pt glyph, not the large 40pt glyph
+        let icon = ImageRenderer(content: DynamicBatteryView(info: info(percent), prefs: p, visible: false, compact: true)
+            .foregroundStyle(.white).background(.black))
+        icon.scale = 4
+        let glyph = NSBitmapImageRep(cgImage: try #require(icon.cgImage))
+        #expect(glyph.pixelsHigh == 40)
+        #expect(glyph.pixelsWide == 82)
+        // Interior rows exclude the green outline. Fill must never extend past
+        // the actual percentage, even with the compact charging bolt visible.
+        let rows = (10...14).map { y in
+            (6..<66).filter { x in
+                guard let c = glyph.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                return c.greenComponent > c.redComponent + 0.15 && c.greenComponent > c.blueComponent + 0.15
+            }
+        }
+        let widest = try #require(rows.max(by: { $0.count < $1.count }))
+        let expected = 60.0 * Double(percent) / 100
+        #expect(Double(widest.count) >= max(expected * 0.6, expected - 12))
+        if let lastFill = widest.last { #expect(Double(lastFill) < 6 + expected + 2) }
+        if let output = ProcessInfo.processInfo.environment["NOTCHAKO_COMPACT_BATTERY_SNAPSHOT"] {
+            let data = try #require(bitmap.representation(using: .png, properties: [:]))
+            try data.write(to: URL(fileURLWithPath: output).appendingPathComponent("badge-\(percent).png"))
+        }
+    }
+
     @Test func presentationsRenderAllStatesAndAccessibilityModes() throws {
         let p = preferences()
         for state in [info(0, false, false), info(45), info(80, false), info(97, false, true, charged: true),

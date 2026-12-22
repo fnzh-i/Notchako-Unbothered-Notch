@@ -66,6 +66,12 @@ The reported 15% battery was accurate; the local running Direct and legacy Decem
 - All 19 Direct charging tests passed, including 101 decoded percentages and six actual rendered percentage fixtures (0, 15, 16, 50, 80, 100), each in four charging/preference combinations. Pixel-level assertions reject fill beyond the measured percentage and confirm a visible left-side fill at nonzero levels. The first build inside the synced checkout hit Finder metadata code signing; the clean temporary build passed.
 - Fresh native ad-hoc Direct ZIP built and passed distribution verification and archive readback. Local artifact: `build/QA-BatteryFill-2026-12-23/Notchako-Direct.zip`; SHA-256: `07f3521d9a8910d8f8aa058d180658968d12bff36706a915cbc87fd50b457e22`. Installed apps were not overwritten or relaunched; quit old copies before using the new build. Apple release signing and distribution were not attempted.
 
+## Pass 8 — Restore original compact charging badge
+
+Restore the original top-strip order and scale: 13-point semibold percentage at the left, 6-point spacing, 20.5-by-10-point battery at the right, green while charging. The shared exact-fill implementation is retained; expanded charging presentations retain the larger gradient icon. Four compact render fixtures (15, 21, 50, 100 percent) prove icon size, label order, green tint and proportion. All 20 charging tests passed; the 15% and 21% rendered previews were inspected.
+
+The new native Direct archive passed distribution and readback checks. It replaces the previous local ZIP at `build/QA-BatteryFill-2026-12-23/Notchako-Direct.zip`, SHA-256 `65e52d13d57eec9d2ecb3bf3edcb19999957f9ea39fdc67eaa26e4f2d4ad045f`. Installed and verified one running Direct instance; older archive and temporary build caches removed, app data preserved. Ad-hoc local build, no Apple release or push.
+
 ## Previous report (historical)
 
 # Add isolated Direct Edition and experimental NotchWho foundation
