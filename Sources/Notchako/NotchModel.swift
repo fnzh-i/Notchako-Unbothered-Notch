@@ -197,8 +197,30 @@ final class NotchModel {
     static let chargingBannerHeight: CGFloat = 28
     static let chargingWingWidth: CGFloat = 100
     static let chargingTransition = Animation.smooth(duration: 0.30)
+    private var chargingReachedReportedLimit: Bool {
+        battery?.reportedPercent == 100
+    }
     private var canRetainBattery: Bool {
-        prefs.dynamicCharging && prefs.keepBatteryWhileCharging && battery?.state == .charging
+        !musicActive && prefs.dynamicCharging && prefs.keepBatteryWhileCharging
+            && battery?.state == .charging && !chargingReachedReportedLimit
+    }
+
+    /// Music owns normal idle activity. A genuine unplugged low warning is
+    /// separate and can still display briefly; charging/full alerts are not queued.
+    private func allowsBatteryPeek(_ kind: PeekKind) -> Bool {
+        switch kind {
+        case .charging:
+            return !musicActive && !chargingReachedReportedLimit && battery?.state != .fullyCharged
+        case .fullyCharged:
+            return !musicActive
+        case .lowBattery:
+            return !musicActive || (prefs.lowBatteryAlert && battery?.availability == .available
+                                    && battery?.isPluggedIn == false
+                                    && (battery?.reportedPercent ?? 100) <= prefs.lowBatteryThreshold)
+        #if NOTCHWHO_EXTENSION
+        case .notchWho: return true
+        #endif
+        }
     }
     var displaySleeping = false {
         didSet { if displaySleeping && !oldValue { cancelChargingPreview() } }
@@ -653,6 +675,15 @@ final class NotchModel {
             dismissBatteryPeek()
             return
         }
+        // A reported 100% is enough to stop the charging activity, even if
+        // macOS is still finishing charge and has not confirmed .fullyCharged.
+        if chargingReachedReportedLimit || info.state == .fullyCharged {
+            if deferredBatteryPeek?.0 == .charging { deferredBatteryPeek = nil }
+            if chargingPreviewGeneration == nil && peekKind == .charging
+                && (batteryPeekTiming != nil || batteryPeekRetained) {
+                dismissBatteryPeek()
+            }
+        }
         guard let previous, previous.availability == .available, info.availability == .available else {
             if info.state == .fullyCharged { completionDelivered = true }
             if canRetainBattery && chargingPreviewGeneration == nil { presentRetainedBattery() }
@@ -664,6 +695,14 @@ final class NotchModel {
         }
         let completed = info.state == .fullyCharged && previous.state != .fullyCharged && !completionDelivered
         if info.state == .fullyCharged { completionDelivered = true }
+        if info.isPluggedIn && !previous.isPluggedIn {
+            if deferredBatteryPeek?.0 == .lowBattery { deferredBatteryPeek = nil }
+            if peekKind == .lowBattery && batteryPeekTiming != nil { dismissBatteryPeek() }
+        }
+        if previous.state == .fullyCharged && info.state != .fullyCharged {
+            if deferredBatteryPeek?.0 == .fullyCharged { deferredBatteryPeek = nil }
+            if peekKind == .fullyCharged && batteryPeekTiming != nil { dismissBatteryPeek() }
+        }
         if batteryPeekRetained && !canRetainBattery {
             dismissBatteryPeek()
         }
@@ -697,7 +736,7 @@ final class NotchModel {
         let oldDeadline = timing.deadline
         timing.estimateResolved(at: .now(),
                                 eligible: chargingBannerVisible && !displaySleeping && peekKind == .charging
-                                    && battery?.state == .charging && prefs.showTimeToFull)
+                                    && battery?.state == .charging && prefs.showTimeToFull && allowsBatteryPeek(.charging))
         if timing.deadline != oldDeadline {
             scheduleBatteryPeek(timing)
         } else {
@@ -815,7 +854,7 @@ final class NotchModel {
     // MARK: Explicit charging animation preview
 
     private var canStartChargingPreview: Bool {
-        guard !displaySleeping, batteryPeekTiming == nil,
+        guard !displaySleeping, !musicActive, batteryPeekTiming == nil,
               !draggingOut, state != .expanded || page == .settings else { return false }
         #if NOTCHWHO_EXTENSION
         // A phase can be active but hidden while Settings is open.
@@ -975,14 +1014,14 @@ final class NotchModel {
     }
 
     /// Dev tools: fake music for snapshots.
-    func startMusicPreview(_ info: NowPlayingInfo, artwork: NSImage?) {
+    func startMusicPreview(_ info: NowPlayingInfo?, artwork: NSImage?) {
         nowPlaying.onChange = { [weak self] in self?.musicChanged() }
         nowPlaying.preview(info, artwork: artwork)
     }
 
     /// Settings → Music → "Show now playing".
     func setNowPlayingEnabled(_ on: Bool) {
-        prefs.showNowPlaying = on
+        if prefs.showNowPlaying != on { prefs.showNowPlaying = on }
         on ? nowPlaying.start() : nowPlaying.stop()
         musicChanged()
     }
@@ -993,10 +1032,36 @@ final class NotchModel {
         let player = info != nil
         let activity = prefs.showMusicActivity && (info?.playing ?? false)
         if player != showsPlayer || activity != musicActive {
+            let started = activity && !musicActive
+            let stopped = !activity && musicActive
+            let oldSize = size
             morph(peekAnimation) {
                 showsPlayer = player
                 musicActive = activity
+                if started {
+                    // One transition, not a collapse followed by a second
+                    // expansion: hand normal idle ownership to the waves.
+                    cancelChargingPreview(restoreActual: false)
+                    if deferredBatteryPeek?.0 != .lowBattery { deferredBatteryPeek = nil }
+                    let keepLowWarning = peekKind == .lowBattery
+                        && (batteryPeekTiming.map { DispatchTime.now() < $0.deadline } ?? false)
+                        && allowsBatteryPeek(.lowBattery)
+                    if batteryOwnsPeek && !keepLowWarning {
+                        cancelBatteryPeekTimer()
+                        peekUntil = nil
+                        batteryPeekRetained = false
+                        if state == .peek { state = .collapsed }
+                    }
+                } else if stopped && batteryOwnsPeek && canRetainBattery && !isPeeking {
+                    // Re-read current actual state; never replay an alert
+                    // suppressed or canceled while music was active.
+                    peekKind = .charging
+                    batteryPeekRetained = true
+                    if state == .collapsed { state = .peek }
+                }
             }
+            // An automatic ownership handoff can shrink the old hover area.
+            if (started || stopped) && size != oldSize { chargingGeometryChanged?() }
         }
         updateAudioTap()
     }
@@ -1020,6 +1085,9 @@ final class NotchModel {
     }
 
     func showPeek(_ kind: PeekKind) {
+        // Real events have already been consumed by the battery monitor.
+        // Ineligible alerts are discarded, including before NotchWho deferral.
+        guard allowsBatteryPeek(kind) else { return }
         #if NOTCHWHO_EXTENSION
         // A live NotchWho session owns the peek; battery alerts wait their turn.
         if case .notchWho = peekKind, isPeeking {
@@ -1099,6 +1167,18 @@ extension NotchModel {
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.notchWhoResultHold, execute: work)
     }
 
+    private func deferredBatteryStillApplies(_ kind: PeekKind) -> Bool {
+        guard let battery, battery.availability == .available, allowsBatteryPeek(kind) else { return false }
+        switch kind {
+        case .charging: return battery.isPluggedIn && (prefs.chargingAlert || prefs.chargingMilestones)
+        case .fullyCharged: return battery.state == .fullyCharged && prefs.fullChargeAlert
+        case .lowBattery:
+            return !battery.isPluggedIn && prefs.lowBatteryAlert
+                && (battery.reportedPercent ?? 100) <= prefs.lowBatteryThreshold
+        case .notchWho: return false
+        }
+    }
+
     /// Contracts a NotchWho peek back to the collapsed notch. Battery peeks are untouched.
     func endNotchWhoPeek() {
         notchWhoHold?.cancel()
@@ -1108,8 +1188,7 @@ extension NotchModel {
         let pending = deferredBatteryPeek
         deferredBatteryPeek = nil
         if let (kind, date) = pending,
-           Date().timeIntervalSince(date) < 15, battery?.availability == .available,
-           kind == .lowBattery ? battery?.isPluggedIn == false : battery?.isPluggedIn == true {
+           Date().timeIntervalSince(date) < 15, deferredBatteryStillApplies(kind) {
             showPeek(kind)
         } else if canRetainBattery {
             presentRetainedBattery()

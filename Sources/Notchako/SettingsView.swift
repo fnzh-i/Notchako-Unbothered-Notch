@@ -161,10 +161,9 @@ struct MusicPane: View {
 
     var body: some View {
         @Bindable var prefs = model.prefs
-        let enabled = Binding(get: { prefs.showNowPlaying }, set: { model.setNowPlayingEnabled($0) })
         VStack(alignment: .leading, spacing: 10) {
             Card {
-                Row("Show now playing") { LiquidToggle(isOn: enabled) }
+                Row("Show now playing") { LiquidToggle(isOn: $prefs.showNowPlaying) }
                 Row("Show while closed") { LiquidToggle(isOn: $prefs.showMusicActivity) }
                     .dimmed(!prefs.showNowPlaying)
                 Row("Bars") {
@@ -207,8 +206,6 @@ struct MusicPane: View {
             }
             #endif
         }
-        .onChange(of: prefs.showMusicActivity) { model.musicChanged() }
-        .onChange(of: prefs.visualizerMode) { model.musicChanged() }
     }
 
     private var status: String {
@@ -311,7 +308,7 @@ private struct AlertsPane: View {
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
                 if previewBlocked {
-                    Text("A live alert is showing. Try again when it finishes.")
+                    Text("Music or a live alert is showing. Try again when it finishes.")
                         .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             }

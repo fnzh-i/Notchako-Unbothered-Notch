@@ -39,6 +39,9 @@ struct NotchView: View {
         .onChange(of: model.prefs.keepBatteryWhileCharging) { model.chargingPreferencesChanged() }
         .onChange(of: model.prefs.dynamicCharging) { model.chargingPreferencesChanged() }
         .onChange(of: model.prefs.showTimeToFull) { model.chargingPreferencesChanged() }
+        .onChange(of: model.prefs.showNowPlaying) { _, enabled in model.setNowPlayingEnabled(enabled) }
+        .onChange(of: model.prefs.showMusicActivity) { model.musicChanged() }
+        .onChange(of: model.prefs.visualizerMode) { model.musicChanged() }
         .transaction { transaction in
             if reduceMotion { transaction.animation = nil; transaction.disablesAnimations = true }
         }

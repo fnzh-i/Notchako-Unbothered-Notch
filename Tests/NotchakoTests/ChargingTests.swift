@@ -911,6 +911,11 @@ import NotchWhoContract
         detailed.lowPowerMode = true
         m.updateBattery(info(100, false, false), plugChanged: true)
         m.updateBattery(detailed, plugChanged: true)
+        #expect(m.state == .collapsed && m.batteryPeekTiming == nil)
+        // Native geometry stress fixture only: a *real* reported 100% now
+        // folds rather than starting a charging alert. Render the isolated
+        // 100% row here to preserve the width/typography regression evidence.
+        m.state = .peek
         #expect(m.chargingBannerVisible)
         #expect(m.size.height == m.notchSize.height + 28)
         let detailedLayout = ChargingBannerLayout(info: detailed, prefs: p, expanded: true)
@@ -925,6 +930,300 @@ import NotchWhoContract
             }
         }
     }
+
+    private func musicTestModel(_ prefs: Preferences) -> NotchModel {
+        #if EXTENSION_HOST
+        NotchModel(prefs: prefs, extensions: makeTestHost().0)
+        #else
+        NotchModel(prefs: prefs)
+        #endif
+    }
+
+    private func syntheticMusic(playing: Bool) -> NowPlayingInfo {
+        NowPlayingInfo(title: "Test activity", artist: "Synthetic", album: "", bundleID: "example.synthetic",
+                       appBundleID: "example.synthetic", playing: playing, rate: playing ? 1 : 0,
+                       duration: 120, elapsed: 10, timestamp: nil, shuffleMode: nil, repeatMode: nil,
+                       supportedCommands: [])
+    }
+
+    private func captureMusicPriorityFixture(_ model: NotchModel, _ name: String) throws {
+        guard let output = ProcessInfo.processInfo.environment["NOTCHAKO_BATTERY_SNAPSHOTS"] else { return }
+        let priorSnapshot = model.isSnapshot
+        model.isSnapshot = true
+        defer { model.isSnapshot = priorSnapshot }
+        let renderer = ImageRenderer(content: NotchView(model: model).frame(width: 760, height: 120)
+            .background(Color(white: 0.22)))
+        let image = try #require(renderer.cgImage)
+        let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        let folder = URL(fileURLWithPath: output)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try data.write(to: folder.appendingPathComponent("priority-\(name).png"))
+    }
+
+    @Test func musicTakesChargingOwnershipAndRestoresCurrentActualWings() async throws {
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        p.chargingMilestones = true
+        p.peekDuration = 0.25
+        let m = musicTestModel(p)
+        m.updateBattery(info(74, false, false), plugChanged: false)
+        m.updateBattery(info(74), plugChanged: true)
+        #expect(m.state == .peek && m.batteryPeekTiming != nil)
+        let oldDeadline = try #require(m.batteryPeekTiming).deadline
+        try captureMusicPriorityFixture(m, "charging")
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+        #expect(m.musicActive && m.state == .collapsed && m.batteryPeekTiming == nil)
+        #expect(!m.batteryPeekRetained && !m.chargingBannerVisible)
+        #expect(m.size.width == m.notchSize.width + 2 * (m.notchSize.height + 6))
+        try captureMusicPriorityFixture(m, "music")
+        m.updateBattery(info(75), plugChanged: false) // consumed milestone
+        m.updateBattery(info(82), plugChanged: false)
+        #expect(m.state == .collapsed && m.batteryPeekTiming == nil)
+        m.startMusicPreview(syntheticMusic(playing: false), artwork: nil)
+        #expect(!m.musicActive && m.state == .peek && m.batteryPeekRetained)
+        #expect(m.presentationBattery?.reportedPercent == 82)
+        #expect(m.size.height == m.notchSize.height && !m.chargingBannerVisible)
+        #expect(m.batteryPeekTiming == nil)
+        try captureMusicPriorityFixture(m, "paused-restored")
+        try await sleepUntil(oldDeadline)
+        #expect(m.state == .peek && m.batteryPeekRetained) // obsolete timer cannot close restored state
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil) // retained → waves
+        #expect(m.state == .collapsed && m.musicActive && !m.batteryPeekRetained)
+        m.startMusicPreview(nil, artwork: nil) // stopped, not merely paused
+        #expect(!m.musicActive && m.batteryPeekRetained && m.state == .peek)
+    }
+
+    @Test func musicSuppressesPlugMilestoneAndFullWithoutReplay() throws {
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        p.chargingAlert = true
+        p.chargingMilestones = true
+        p.fullChargeAlert = true
+        let m = musicTestModel(p)
+        m.updateBattery(info(49, false, false), plugChanged: false)
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+        m.updateBattery(info(49), plugChanged: true)
+        for percent in [50, 75, 80, 90, 99, 100] {
+            m.updateBattery(info(percent), plugChanged: false)
+            #expect(m.battery?.reportedPercent == percent)
+            #expect(m.state == .collapsed && m.musicActive && m.batteryPeekTiming == nil && !m.batteryPeekRetained)
+        }
+        #expect(m.battery?.state == .charging) // reported 100 is not confirmed full
+        try captureMusicPriorityFixture(m, "music-reported-100")
+        m.updateBattery(info(100, false, true, charged: true), plugChanged: false)
+        #expect(m.battery?.state == .fullyCharged && m.state == .collapsed && m.musicActive)
+        m.startMusicPreview(nil, artwork: nil)
+        #expect(m.state == .collapsed && !m.musicActive)
+        #expect(m.batteryPeekTiming == nil && !m.batteryPeekRetained && m.size == m.notchSize)
+        m.updateBattery(info(99, false), plugChanged: false)
+        m.updateBattery(info(100, false, true, charged: true), plugChanged: false)
+        #expect(m.state == .collapsed && m.batteryPeekTiming == nil) // same connection, already consumed
+    }
+
+    @Test func reportedHundredFoldsRetainedOrTimedWithoutClaimingFull() throws {
+        for startRetained in [false, true] {
+            let p = preferences()
+            p.keepBatteryWhileCharging = true
+            p.chargingAlert = true
+            p.chargingMilestones = true
+            p.fullChargeAlert = true
+            let m = musicTestModel(p)
+            if startRetained {
+                m.updateBattery(info(99), plugChanged: false)
+                #expect(m.batteryPeekRetained)
+            } else {
+                m.updateBattery(info(99, false, false), plugChanged: false)
+                m.updateBattery(info(99), plugChanged: true)
+                #expect(m.batteryPeekTiming != nil)
+            }
+            m.updateBattery(info(100), plugChanged: false)
+            #expect(m.battery?.state == .charging && m.battery?.reportedPercent == 100)
+            #expect(m.state == .collapsed && m.size == m.notchSize)
+            #expect(!m.batteryPeekRetained && m.batteryPeekTiming == nil)
+            try captureMusicPriorityFixture(m, "reported-100")
+            m.chargingPreferencesChanged()
+            #expect(m.state == .collapsed)
+            m.updateBattery(info(100, false, true, charged: true), plugChanged: false)
+            #expect(m.state == .peek && m.peekKind == .fullyCharged && m.batteryPeekTiming != nil)
+            #expect(!m.batteryPeekRetained)
+            try captureMusicPriorityFixture(m, "confirmed-full-alert")
+            m.finishBatteryPresentation()
+            #expect(m.state == .collapsed && m.batteryPeekTiming == nil)
+            try captureMusicPriorityFixture(m, "confirmed-full-folded")
+            m.updateBattery(info(100, false, false), plugChanged: true)
+            m.updateBattery(info(100), plugChanged: true)
+            #expect(m.state == .collapsed && m.batteryPeekTiming == nil)
+        }
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        let m = musicTestModel(p)
+        m.updateBattery(info(100), plugChanged: false)
+        #expect(m.state == .collapsed && !m.batteryPeekRetained)
+        #expect(m.previewChargingAnimation()) // explicit simulated 77% still allowed
+    }
+
+    @Test func lowUnpluggedWarningCanBrieflyPreemptMusicButPlugNeverLeavesStaleWarning() {
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        p.lowBatteryAlert = true
+        p.lowBatteryThreshold = 20
+        let m = musicTestModel(p)
+        m.updateBattery(info(21, false, false), plugChanged: false)
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+        m.updateBattery(info(19, false, false), plugChanged: false)
+        #expect(m.state == .peek && m.peekKind == .lowBattery && m.musicActive)
+        #expect(m.batteryPeekTiming != nil)
+        m.finishBatteryPresentation()
+        #expect(m.state == .collapsed && m.musicActive && m.batteryPeekTiming == nil)
+        m.updateBattery(info(21, false, false), plugChanged: false)
+        m.updateBattery(info(19, false, false), plugChanged: false)
+        #expect(m.state == .peek && m.peekKind == .lowBattery)
+        m.updateBattery(info(19), plugChanged: true)
+        #expect(m.state == .collapsed && m.musicActive && m.batteryPeekTiming == nil)
+        m.startMusicPreview(nil, artwork: nil)
+        #expect(m.state == .peek && m.batteryPeekRetained && m.presentationBattery?.reportedPercent == 19)
+    }
+
+    @Test func musicStartPreservesActiveLowWarningButClosesConfirmedFullWarning() throws {
+        let p = preferences()
+        p.lowBatteryAlert = true
+        p.lowBatteryThreshold = 20
+        p.fullChargeAlert = true
+        p.peekDuration = 2
+        let m = musicTestModel(p)
+        m.updateBattery(info(21, false, false), plugChanged: false)
+        m.updateBattery(info(19, false, false), plugChanged: false)
+        let lowDeadline = try #require(m.batteryPeekTiming).deadline
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+        #expect(m.state == .peek && m.peekKind == .lowBattery && m.musicActive)
+        #expect(m.batteryPeekTiming?.deadline == lowDeadline)
+        m.finishBatteryPresentation()
+        #expect(m.state == .collapsed && m.musicActive)
+        m.startMusicPreview(nil, artwork: nil)
+        m.updateBattery(info(99), plugChanged: true)
+        m.updateBattery(info(100, false, true, charged: true), plugChanged: false)
+        #expect(m.state == .peek && m.peekKind == .fullyCharged && m.batteryPeekTiming != nil)
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+        #expect(m.state == .collapsed && m.musicActive && m.batteryPeekTiming == nil)
+        m.startMusicPreview(nil, artwork: nil)
+        #expect(m.state == .collapsed && !m.musicActive && m.batteryPeekTiming == nil)
+    }
+
+    @Test func sleepingMusicStopAtReportedHundredNeverRetainsOnWake() {
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        let m = musicTestModel(p)
+        m.updateBattery(info(98), plugChanged: false)
+        #expect(m.batteryPeekRetained)
+        m.displaySleeping = true
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+        m.updateBattery(info(100), plugChanged: false)
+        m.startMusicPreview(nil, artwork: nil)
+        #expect(m.state == .collapsed && !m.batteryPeekRetained)
+        m.displaySleeping = false
+        m.chargingPreferencesChanged()
+        #expect(m.state == .collapsed && m.size == m.notchSize && m.batteryPeekTiming == nil)
+    }
+
+    @Test func musicHiddenAndDisabledPreferencesYieldToCurrentCharging() {
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        p.showMusicActivity = false
+        let m = musicTestModel(p)
+        m.updateBattery(info(60), plugChanged: false)
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+        #expect(!m.musicActive && m.batteryPeekRetained)
+        p.showMusicActivity = true
+        m.musicChanged()
+        #expect(m.musicActive && m.state == .collapsed)
+        p.showMusicActivity = false
+        m.musicChanged()
+        #expect(!m.musicActive && m.batteryPeekRetained)
+        p.showMusicActivity = true
+        p.showNowPlaying = false
+        m.musicChanged()
+        #expect(!m.musicActive && m.batteryPeekRetained)
+        p.showNowPlaying = true
+        m.musicChanged()
+        #expect(m.musicActive && m.state == .collapsed)
+        p.keepBatteryWhileCharging = false
+        m.chargingPreferencesChanged()
+        m.startMusicPreview(nil, artwork: nil)
+        #expect(!m.musicActive && m.state == .collapsed && m.batteryPeekTiming == nil)
+    }
+
+    @Test func musicStopDoesNotRestoreIneligibleBatteryAndDoesNotCloseUtility() {
+        for state in [info(80, false), info(80, false, false), info(100),
+                      BatteryInfo.decode(nil, lowPowerMode: false)] {
+            let p = preferences()
+            p.keepBatteryWhileCharging = true
+            let m = musicTestModel(p)
+            m.updateBattery(info(60), plugChanged: false)
+            m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+            m.updateBattery(state, plugChanged: !state.isPluggedIn)
+            m.startMusicPreview(nil, artwork: nil)
+            #expect(m.state == .collapsed && m.size == m.notchSize && !m.batteryPeekRetained)
+        }
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        let m = musicTestModel(p)
+        m.updateBattery(info(60, false, false), plugChanged: false)
+        m.updateBattery(info(60), plugChanged: true)
+        m.state = .expanded
+        m.page = .settings
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+        #expect(m.state == .expanded && m.page == .settings && m.batteryPeekTiming == nil)
+        m.startMusicPreview(nil, artwork: nil)
+        #expect(m.state == .expanded && m.page == .settings && m.batteryPeekRetained)
+        m.clickedOutside()
+        #expect(m.state == .peek && m.batteryPeekRetained && !m.chargingBannerVisible)
+    }
+
+    @Test func musicPreemptsAndDeniesBothActiveAndPendingChargingPreview() async throws {
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        p.peekDuration = 0.5
+        let m = musicTestModel(p)
+        m.updateBattery(info(61), plugChanged: false)
+        #expect(m.previewChargingAnimation())
+        #expect(m.isChargingPreviewActive)
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+        #expect(!m.isChargingPreviewActive && m.chargingPreviewTiming == nil)
+        #expect(m.state == .collapsed && m.musicActive && !m.previewChargingAnimation())
+        m.startMusicPreview(nil, artwork: nil)
+        #expect(m.batteryPeekRetained && m.presentationBattery?.reportedPercent == 61)
+        m.state = .expanded
+        m.page = .settings
+        #expect(m.previewChargingAnimation()) // pending Settings contraction
+        m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+        try await Task.sleep(for: .milliseconds(470))
+        #expect(m.state == .collapsed && m.musicActive)
+        #expect(m.chargingPreviewBattery == nil && m.chargingPreviewTiming == nil)
+        #expect(m.presentationBattery?.reportedPercent == 61)
+    }
+
+    #if NOTCHWHO_EXTENSION
+    @Test func musicPreservesNotchWhoAndDiscardsDeferredChargingOrFull() {
+        for full in [false, true] {
+            let p = preferences()
+            p.keepBatteryWhileCharging = true
+            p.fullChargeAlert = true
+            let m = musicTestModel(p)
+            m.updateBattery(full ? info(99) : info(49, false, false), plugChanged: false)
+            m.notchWhoPhaseChanged(.searching)
+            let next = full ? info(100, false, true, charged: true) : info(49)
+            m.updateBattery(next, plugChanged: !full)
+            #expect(m.peekKind == .notchWho(.searching))
+            m.startMusicPreview(syntheticMusic(playing: true), artwork: nil)
+            #expect(m.peekKind == .notchWho(.searching) && m.state == .peek)
+            m.notchWhoPhaseChanged(.idle)
+            #expect(m.state == .collapsed && m.musicActive && m.batteryPeekTiming == nil)
+            m.startMusicPreview(nil, artwork: nil)
+            #expect(m.batteryPeekRetained == !full)
+            #expect(m.state == (full ? .collapsed : .peek))
+        }
+    }
+    #endif
 
     @Test func timedAlertExpiresWhileExpandedWithoutResurrecting() async throws {
         for keep in [false, true] {
