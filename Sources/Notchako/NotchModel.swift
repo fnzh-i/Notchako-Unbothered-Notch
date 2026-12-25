@@ -50,6 +50,36 @@ enum PeekKind: Equatable {
     #endif
 }
 
+/// Monotonic timing for a single battery alert. A pending estimate can earn
+/// one bounded reading window, never a fresh alert or indefinite hold.
+struct BatteryPeekTiming {
+    static let etaReadSeconds: TimeInterval = 1.5
+    let baseDeadline: DispatchTime
+    private(set) var deadline: DispatchTime
+    private(set) var waitingForFirstEstimate: Bool
+
+    init(start: DispatchTime, duration: TimeInterval, waitingForFirstEstimate: Bool) {
+        baseDeadline = start + duration
+        deadline = baseDeadline
+        self.waitingForFirstEstimate = waitingForFirstEstimate
+    }
+
+    /// Consume the first positive ETA even when the original window is already
+    /// long enough, or when the owner is no longer actually showing the banner.
+    mutating func estimateResolved(at now: DispatchTime, eligible: Bool) {
+        guard waitingForFirstEstimate else { return }
+        waitingForFirstEstimate = false
+        guard eligible, now < deadline else { return }
+        deadline = max(baseDeadline, min(baseDeadline + Self.etaReadSeconds, now + Self.etaReadSeconds))
+    }
+
+    /// Losing eligibility never leaves the extra grace period active.
+    mutating func withdrawEstimateWindow() {
+        waitingForFirstEstimate = false
+        deadline = baseDeadline
+    }
+}
+
 /// Content fade timing (the shape's springs come from Preferences).
 enum Motion {
     /// Content fades in slightly AFTER the shape starts growing...
@@ -168,7 +198,11 @@ final class NotchModel {
     private(set) var musicActive = false
     @ObservationIgnored private var visibleBars = 0
 
+    // NotchWho holds its own phase/result deadline; battery alerts use the
+    // monotonic record below and a token for stale timer cancellation.
     @ObservationIgnored private var peekUntil: Date?
+    @ObservationIgnored private(set) var batteryPeekTiming: BatteryPeekTiming?
+    @ObservationIgnored private var batteryPeekToken: UUID?
     @ObservationIgnored private var openWork: DispatchWorkItem?
     @ObservationIgnored private var collapseWork: DispatchWorkItem?
     @ObservationIgnored private var peekWork: DispatchWorkItem?
@@ -440,6 +474,7 @@ final class NotchModel {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
         }
         morph(openAnimation) { state = .expanded }
+        withdrawEstimateReadWindow()
     }
 
     private func collapseNow() {
@@ -542,7 +577,9 @@ final class NotchModel {
     // MARK: Notifications (live activities)
 
     private var isPeeking: Bool {
-        (peekUntil ?? .distantPast) > Date() || (batteryPeekRetained && canRetainBattery)
+        (peekUntil ?? .distantPast) > Date()
+            || (batteryPeekTiming.map { DispatchTime.now() < $0.deadline } ?? false)
+            || (batteryPeekRetained && canRetainBattery)
     }
 
     func updateBattery(_ info: BatteryInfo, plugChanged: Bool) {
@@ -580,9 +617,67 @@ final class NotchModel {
             showPeek(.charging)
         } else if milestone != nil && prefs.dynamicCharging && prefs.chargingMilestones {
             showPeek(.charging)
-        } else if canRetainBattery && !isPeeking {
-            presentRetainedBattery()
+        } else {
+            // Estimate-only readings do not generate another alert; at most
+            // they earn the first-entry read window on the currently timed one.
+            if info.state != .charging || !prefs.dynamicCharging || !prefs.showTimeToFull {
+                withdrawEstimateReadWindow()
+            } else if previous.timeToFull == nil, info.timeToFull != nil {
+                resolveEstimateReadWindow()
+            }
+            if canRetainBattery && !isPeeking { presentRetainedBattery() }
         }
+    }
+
+    private func resolveEstimateReadWindow() {
+        guard batteryOwnsPeek, var timing = batteryPeekTiming else { return }
+        let oldDeadline = timing.deadline
+        timing.estimateResolved(at: .now(),
+                                eligible: chargingBannerVisible && !displaySleeping && peekKind == .charging
+                                    && battery?.state == .charging && prefs.showTimeToFull)
+        if timing.deadline != oldDeadline {
+            scheduleBatteryPeek(timing)
+        } else {
+            batteryPeekTiming = timing
+        }
+    }
+
+    private func withdrawEstimateReadWindow() {
+        guard batteryOwnsPeek, var timing = batteryPeekTiming else { return }
+        let oldDeadline = timing.deadline
+        timing.withdrawEstimateWindow()
+        if timing.deadline != oldDeadline {
+            if timing.deadline <= .now() {
+                finishBatteryPresentation()
+            } else {
+                scheduleBatteryPeek(timing)
+            }
+        } else {
+            batteryPeekTiming = timing
+        }
+    }
+
+    private func cancelBatteryPeekTimer() {
+        peekWork?.cancel()
+        peekWork = nil
+        batteryPeekTiming = nil
+        batteryPeekToken = nil
+    }
+
+    /// Install the replacement before presenting the shape; a reentrant
+    /// geometry callback or newer alert may then safely cancel this token.
+    private func scheduleBatteryPeek(_ timing: BatteryPeekTiming) {
+        peekWork?.cancel()
+        batteryPeekTiming = timing
+        let token = UUID()
+        batteryPeekToken = token
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.batteryPeekToken == token,
+                  self.batteryPeekTiming?.deadline == timing.deadline else { return }
+            self.finishBatteryPresentation()
+        }
+        peekWork = work
+        DispatchQueue.main.asyncAfter(deadline: timing.deadline, execute: work)
     }
 
     private var batteryOwnsPeek: Bool {
@@ -599,8 +694,7 @@ final class NotchModel {
         #if NOTCHWHO_EXTENSION
         if case .notchWho = peekKind, isPeeking { return }
         #endif
-        peekWork?.cancel()
-        peekWork = nil
+        cancelBatteryPeekTimer()
         peekUntil = nil
         animateCharging {
             peekKind = .charging
@@ -620,8 +714,7 @@ final class NotchModel {
 
     private func dismissBatteryPeek() {
         guard batteryOwnsPeek else { return }
-        peekWork?.cancel()
-        peekWork = nil
+        cancelBatteryPeekTimer()
         peekUntil = nil
         animateCharging {
             batteryPeekRetained = false
@@ -640,12 +733,16 @@ final class NotchModel {
 
     func chargingPreferencesChanged() {
         guard batteryOwnsPeek else { return }
+        if !prefs.dynamicCharging || !prefs.showTimeToFull {
+            withdrawEstimateReadWindow()
+        }
         if batteryPeekRetained && !canRetainBattery {
             dismissBatteryPeek()
         } else if canRetainBattery && !isPeeking {
             presentRetainedBattery()
         }
-        // The existing transient keeps its original deadline when toggles change.
+        // Preference changes cannot earn an extension. Removing ETA support
+        // withdraws any extra window without disturbing the original alert.
     }
 
     // MARK: Music
@@ -711,22 +808,17 @@ final class NotchModel {
         }
         #endif
         let seconds = prefs.peekDuration.isFinite ? min(10, max(0.1, prefs.peekDuration)) : Preferences.Defaults.peekDuration
-        let deadline = Date().addingTimeInterval(seconds)
-        peekWork?.cancel()
-        peekUntil = deadline
+        let timing = BatteryPeekTiming(start: .now(), duration: seconds,
+                                        waitingForFirstEstimate: kind == .charging && state != .expanded
+                                            && battery?.state == .charging && battery?.timeToFull == nil
+                                            && prefs.dynamicCharging && prefs.showTimeToFull)
+        peekUntil = nil
+        scheduleBatteryPeek(timing)
         animateCharging {
             peekKind = kind
             batteryPeekRetained = false
             if state == .collapsed { state = .peek }
         }
-        let work = DispatchWorkItem { [weak self] in
-            // The timer also resolves when a utility is expanded, so closing
-            // it cannot revive an expired expanded battery banner.
-            guard let self, self.peekUntil == deadline else { return }
-            self.finishBatteryPresentation()
-        }
-        peekWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
 }
@@ -772,8 +864,7 @@ extension NotchModel {
         // The notch Settings page is open: the pane shows status instead.
         guard page != .settings else { return }
         let width = notchWhoIsShowing ? max(notchWhoPeekWidth, notchWhoWidth(for: phase)) : notchWhoWidth(for: phase)
-        peekWork?.cancel()
-        peekWork = nil
+        cancelBatteryPeekTimer()
         // Active phases hold the peek (also across hover/expand); results time out.
         peekUntil = phase.isActive ? .distantFuture : Date().addingTimeInterval(Self.notchWhoResultHold)
         morph(peekAnimation) {

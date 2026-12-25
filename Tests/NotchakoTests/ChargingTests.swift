@@ -8,7 +8,7 @@ import NotchWhoContract
 #endif
 
 @MainActor
-@Suite struct ChargingTests {
+@Suite(.serialized) struct ChargingTests {
     private func preferences() -> Preferences {
         Preferences(store: UserDefaults(suiteName: "notchako.charging.tests.\(UUID())")!)
     }
@@ -89,13 +89,53 @@ import NotchWhoContract
         }
     }
 
-    @Test func independentEstimatePreferenceReservesWidthAndNeverExtendsDeadline() async throws {
+    /// Pure monotonic cases prove exact bound/consumption without relying on
+    /// wall-clock changes or the scheduler's wake-up latency.
+    @Test func estimateReadingWindowIsStrictlyBoundedAndOneShot() {
+        let start = DispatchTime(uptimeNanoseconds: 10_000_000_000)
+        let duration: TimeInterval = 2
+        var early = BatteryPeekTiming(start: start, duration: duration, waitingForFirstEstimate: true)
+        early.estimateResolved(at: start + 0.2, eligible: true)
+        #expect(early.deadline == early.baseDeadline)
+        #expect(!early.waitingForFirstEstimate)
+        early.estimateResolved(at: start + 1.9, eligible: true)
+        #expect(early.deadline == early.baseDeadline)
+
+        var late = BatteryPeekTiming(start: start, duration: duration, waitingForFirstEstimate: true)
+        late.estimateResolved(at: start + 1.9, eligible: true)
+        #expect(late.deadline == start + 3.4)
+        #expect(late.deadline <= late.baseDeadline + BatteryPeekTiming.etaReadSeconds)
+        late.estimateResolved(at: start + 2.8, eligible: true)
+        #expect(late.deadline == start + 3.4)
+        late.withdrawEstimateWindow()
+        #expect(late.deadline == late.baseDeadline)
+        #expect(!late.waitingForFirstEstimate)
+
+        for (arrival, eligible, pending) in [(2.0, true, true), (2.1, true, true),
+                                            (1.9, false, true), (1.9, true, false)] {
+            var timing = BatteryPeekTiming(start: start, duration: duration, waitingForFirstEstimate: pending)
+            timing.estimateResolved(at: start + arrival, eligible: eligible)
+            #expect(timing.deadline == timing.baseDeadline)
+            #expect(!timing.waitingForFirstEstimate)
+        }
+    }
+
+    private func sleepUntil(_ deadline: DispatchTime, extra: TimeInterval = 0.08) async throws {
+        let now = DispatchTime.now()
+        let target = deadline + extra
+        // Always yield MainActor so DispatchQueue.main can execute its
+        // deadline callback, even if a native render already delayed this task.
+        let remaining = target > now ? target.uptimeNanoseconds - now.uptimeNanoseconds : 0
+        try await Task.sleep(for: .nanoseconds(Int64(max(remaining, 80_000_000))))
+    }
+
+    @Test func independentEstimatePreferenceReservesWidthAndGivesOneReadableWindow() async throws {
         for retained in [false, true] {
             let p = preferences()
             p.showTimeToFull = true
             p.expandedCharging = false
             p.playfulChargingMessages = false
-            p.peekDuration = 0.5
+            p.peekDuration = 0.55
             p.keepBatteryWhileCharging = retained
             let m = NotchModel(prefs: p)
             let monitor = BatteryMonitor()
@@ -104,24 +144,198 @@ import NotchWhoContract
             monitor.accept(info(77))
             #expect(m.chargingBannerVisible)
             let originalSize = m.size
-            try await Task.sleep(for: .milliseconds(200))
+            let originalTiming = try #require(m.batteryPeekTiming)
+            #expect(originalTiming.waitingForFirstEstimate)
+            // The model's saved window is shorter than the read floor;
+            // use an immediate real event here to avoid scheduler contention.
+            // The separate pure test proves the near-expiry 1.9s case exactly.
             var resolved = info(77)
             resolved.minutesToFull = 77
+            let arrival = DispatchTime.now()
             monitor.accept(resolved)
             #expect(m.battery?.chargingEstimateText(enabled: true) == "1h 17m until full")
             #expect(m.size == originalSize)
+            let granted = try #require(m.batteryPeekTiming)
+            #expect(granted.deadline >= arrival + 1.5)
+            #expect(granted.deadline <= originalTiming.baseDeadline + 1.5)
+            #expect(granted.deadline > originalTiming.baseDeadline)
+            #expect(!granted.waitingForFirstEstimate)
+
             monitor.accept(info(77))
             #expect(m.battery?.chargingEstimateText(enabled: true) == "Calculating…")
             #expect(m.size == originalSize)
-            try await Task.sleep(for: .milliseconds(355))
+            monitor.accept(resolved)
+            #expect(m.batteryPeekTiming?.deadline == granted.deadline)
+            try await sleepUntil(originalTiming.baseDeadline)
+            #expect(m.chargingBannerVisible) // stale original timer cannot close the grace
+            try await sleepUntil(granted.deadline)
             #expect(m.state == (retained ? .peek : .collapsed))
             #expect(!m.chargingBannerVisible)
             #expect(m.size.height == m.notchSize.height)
+            #expect(m.batteryPeekTiming == nil)
+            monitor.accept(info(77))
             monitor.accept(resolved)
             #expect(m.state == (retained ? .peek : .collapsed))
             #expect(!m.chargingBannerVisible)
         }
     }
+
+    @Test func estimateGraceIsNotGrantedWhenKnownDisabledOrUtilityExpanded() throws {
+        var resolved = info(77)
+        resolved.minutesToFull = 77
+        for scenario in ["known", "disabled", "expanded"] {
+            let p = preferences()
+            p.peekDuration = 0.35
+            p.showTimeToFull = scenario != "disabled"
+            p.expandedCharging = true
+            let m = NotchModel(prefs: p)
+            m.updateBattery(info(77, false, false), plugChanged: false)
+            m.updateBattery(scenario == "known" ? resolved : info(77), plugChanged: true)
+            let base = try #require(m.batteryPeekTiming).baseDeadline
+            if scenario == "expanded" { m.state = .expanded; m.page = .settings }
+            m.updateBattery(info(77), plugChanged: false)
+            m.updateBattery(resolved, plugChanged: false)
+            #expect(m.batteryPeekTiming?.deadline == base)
+            #expect(m.batteryPeekTiming?.waitingForFirstEstimate == false)
+            if scenario == "expanded" { #expect(m.state == .expanded && m.page == .settings) }
+        }
+    }
+
+    @Test func grantedGraceRevokesOnPausePreferenceOffHoverDisconnectAndReplacement() throws {
+        var resolved = info(77)
+        resolved.minutesToFull = 77
+        for scenario in ["pause", "preference", "hover", "disconnect", "full"] {
+            let p = preferences()
+            p.peekDuration = 0.35
+            p.openDelay = 0
+            p.hapticsEnabled = false
+            p.soundsEnabled = false
+            p.showTimeToFull = true
+            let m = NotchModel(prefs: p)
+            m.updateBattery(info(77, false, false), plugChanged: false)
+            m.updateBattery(info(77), plugChanged: true)
+            m.updateBattery(resolved, plugChanged: false)
+            let granted = try #require(m.batteryPeekTiming)
+            #expect(granted.deadline > granted.baseDeadline)
+            switch scenario {
+            case "pause":
+                m.updateBattery(info(77, false), plugChanged: false)
+                #expect(m.battery?.chargingEstimateText(enabled: true) == nil)
+            case "preference":
+                p.showTimeToFull = false
+                m.chargingPreferencesChanged()
+            case "hover":
+                m.hoverBegan()
+                #expect(m.state == .expanded)
+            case "disconnect":
+                m.updateBattery(info(77, false, false), plugChanged: true)
+                #expect(m.state == .collapsed)
+                #expect(m.batteryPeekTiming == nil)
+                continue
+            default:
+                m.updateBattery(info(100, false, true, charged: true), plugChanged: false)
+                #expect(m.peekKind == .fullyCharged)
+                #expect(m.batteryPeekTiming?.waitingForFirstEstimate == false)
+                #expect(m.batteryPeekTiming?.deadline == m.batteryPeekTiming?.baseDeadline)
+                continue
+            }
+            #expect(m.batteryPeekTiming?.deadline == granted.baseDeadline)
+            #expect(m.batteryPeekTiming?.waitingForFirstEstimate == false)
+        }
+    }
+
+    @Test func withdrawingGraceAfterBaseExpiryFinishesImmediatelyAndNeverReopens() async throws {
+        let p = preferences()
+        p.peekDuration = 0.2
+        p.showTimeToFull = true
+        let m = NotchModel(prefs: p)
+        m.updateBattery(info(77, false, false), plugChanged: false)
+        m.updateBattery(info(77), plugChanged: true)
+        var resolved = info(77)
+        resolved.minutesToFull = 77
+        m.updateBattery(resolved, plugChanged: false)
+        let granted = try #require(m.batteryPeekTiming)
+        try await sleepUntil(granted.baseDeadline)
+        #expect(m.chargingBannerVisible)
+        p.showTimeToFull = false
+        m.chargingPreferencesChanged()
+        #expect(m.state == .collapsed)
+        #expect(m.batteryPeekTiming == nil)
+        p.showTimeToFull = true
+        m.chargingPreferencesChanged()
+        m.updateBattery(info(77), plugChanged: false)
+        m.updateBattery(resolved, plugChanged: false)
+        #expect(m.state == .collapsed)
+    }
+
+    @Test func replacedGraceCannotExpireNewerAlert() async throws {
+        let p = preferences()
+        p.peekDuration = 0.25
+        p.showTimeToFull = true
+        let m = NotchModel(prefs: p)
+        m.updateBattery(info(77, false, false), plugChanged: false)
+        m.updateBattery(info(77), plugChanged: true)
+        var resolved = info(77)
+        resolved.minutesToFull = 77
+        m.updateBattery(resolved, plugChanged: false)
+        let old = try #require(m.batteryPeekTiming)
+        #expect(old.deadline > old.baseDeadline)
+        m.updateBattery(info(77, false, false), plugChanged: true)
+        p.peekDuration = 2.5
+        m.updateBattery(resolved, plugChanged: true)
+        let newer = try #require(m.batteryPeekTiming)
+        #expect(newer.deadline > old.deadline)
+        #expect(newer.deadline == newer.baseDeadline)
+        try await sleepUntil(old.deadline)
+        #expect(m.chargingBannerVisible)
+        try await sleepUntil(newer.deadline)
+        #expect(m.state == .collapsed)
+    }
+
+    @Test func reentrantGeometryReplacementKeepsNewTimer() throws {
+        let p = preferences()
+        p.peekDuration = 0.35
+        p.expandedCharging = true
+        let m = NotchModel(prefs: p)
+        var replaced = false
+        m.chargingGeometryChanged = {
+            guard !replaced else { return }
+            replaced = true
+            p.peekDuration = 2
+            m.showPeek(.fullyCharged)
+        }
+        defer { m.chargingGeometryChanged = nil }
+        m.battery = info(77)
+        m.showPeek(.charging)
+        #expect(replaced)
+        #expect(m.peekKind == .fullyCharged)
+        let timing = try #require(m.batteryPeekTiming)
+        #expect(timing.deadline > DispatchTime.now() + 1)
+        #expect(!timing.waitingForFirstEstimate)
+    }
+
+    #if NOTCHWHO_EXTENSION
+    @Test func notchWhoTakesPriorityOverGrace() throws {
+        let p = preferences()
+        p.peekDuration = 0.35
+        p.showTimeToFull = true
+        let m = NotchModel(prefs: p, extensions: makeTestHost().0)
+        m.updateBattery(info(77, false, false), plugChanged: false)
+        m.updateBattery(info(77), plugChanged: true)
+        var resolved = info(77)
+        resolved.minutesToFull = 77
+        m.updateBattery(resolved, plugChanged: false)
+        #expect(try #require(m.batteryPeekTiming).waitingForFirstEstimate == false)
+        m.notchWhoPhaseChanged(.searching)
+        #expect(m.batteryPeekTiming == nil)
+        m.updateBattery(info(77), plugChanged: false)
+        m.updateBattery(resolved, plugChanged: false)
+        #expect(m.peekKind == .notchWho(.searching))
+        #expect(m.batteryPeekTiming == nil)
+        m.notchWhoPhaseChanged(.idle)
+        #expect(m.state == .collapsed)
+    }
+    #endif
 
     @Test func compactBannerSemanticOutlineUsesGreenRedAndNeutral() throws {
         let p = preferences()

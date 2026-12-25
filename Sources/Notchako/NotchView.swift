@@ -38,6 +38,7 @@ struct NotchView: View {
         .fluidMotion(.notch)
         .onChange(of: model.prefs.keepBatteryWhileCharging) { model.chargingPreferencesChanged() }
         .onChange(of: model.prefs.dynamicCharging) { model.chargingPreferencesChanged() }
+        .onChange(of: model.prefs.showTimeToFull) { model.chargingPreferencesChanged() }
         .transaction { transaction in
             if reduceMotion { transaction.animation = nil; transaction.disablesAnimations = true }
         }
