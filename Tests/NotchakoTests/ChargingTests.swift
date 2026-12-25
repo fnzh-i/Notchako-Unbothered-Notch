@@ -68,6 +68,154 @@ import NotchWhoContract
         d[kIOPSPowerSourceStateKey] = kIOPSBatteryPowerValue
         #expect(BatteryInfo.decode([d], lowPowerMode: false).state == .discharging)
     }
+    @Test func estimateLabelUsesCurrentReadingAndOnlyActiveCharging() {
+        var value = info(77)
+        for minutes in [nil, -1, 0] as [Int?] {
+            value.minutesToFull = minutes
+            #expect(value.timeToFull == nil)
+            #expect(value.chargingEstimateText(enabled: true) == "Calculating…")
+            #expect(value.chargingEstimateText(enabled: false) == nil)
+        }
+        value.minutesToFull = 77
+        #expect(value.chargingEstimateText(enabled: true) == "1h 17m until full")
+        value.minutesToFull = 599
+        #expect(value.chargingEstimateText(enabled: true) == "9h 59m until full")
+        value.minutesToFull = nil
+        #expect(value.chargingEstimateText(enabled: true) == "Calculating…")
+        for var other in [info(77, false, false), info(77, false), info(100, false, true, charged: true),
+                          BatteryInfo.decode(nil, lowPowerMode: false), BatteryInfo.decode([], lowPowerMode: false)] {
+            other.minutesToFull = 77 // stale input must not show after state change
+            #expect(other.chargingEstimateText(enabled: true) == nil)
+        }
+    }
+
+    @Test func independentEstimatePreferenceReservesWidthAndNeverExtendsDeadline() async throws {
+        for retained in [false, true] {
+            let p = preferences()
+            p.showTimeToFull = true
+            p.expandedCharging = false
+            p.playfulChargingMessages = false
+            p.peekDuration = 0.5
+            p.keepBatteryWhileCharging = retained
+            let m = NotchModel(prefs: p)
+            let monitor = BatteryMonitor()
+            monitor.onChange = { info, plugChanged in m.updateBattery(info, plugChanged: plugChanged) }
+            monitor.accept(info(77, false, false))
+            monitor.accept(info(77))
+            #expect(m.chargingBannerVisible)
+            let originalSize = m.size
+            try await Task.sleep(for: .milliseconds(200))
+            var resolved = info(77)
+            resolved.minutesToFull = 77
+            monitor.accept(resolved)
+            #expect(m.battery?.chargingEstimateText(enabled: true) == "1h 17m until full")
+            #expect(m.size == originalSize)
+            monitor.accept(info(77))
+            #expect(m.battery?.chargingEstimateText(enabled: true) == "Calculating…")
+            #expect(m.size == originalSize)
+            try await Task.sleep(for: .milliseconds(355))
+            #expect(m.state == (retained ? .peek : .collapsed))
+            #expect(!m.chargingBannerVisible)
+            #expect(m.size.height == m.notchSize.height)
+            monitor.accept(resolved)
+            #expect(m.state == (retained ? .peek : .collapsed))
+            #expect(!m.chargingBannerVisible)
+        }
+    }
+
+    @Test func compactBannerSemanticOutlineUsesGreenRedAndNeutral() throws {
+        let p = preferences()
+        for dynamic in [false, true] {
+            p.dynamicBatteryColors = dynamic
+            for (name, battery) in [("charging", info(77)), ("low", info(15, false, false)),
+                                    ("paused", info(77, false)), ("unavailable", BatteryInfo.decode(nil, lowPowerMode: false))] {
+                let renderer = ImageRenderer(content: DynamicBatteryView(info: battery, prefs: p, visible: false, compactBanner: true)
+                    .foregroundStyle(.white).background(.black))
+                renderer.scale = 4
+                let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+                // Top/bottom edges exclude the interior proportional fill.
+                let samples = (16..<80).flatMap { x in
+                    [1, 2, bitmap.pixelsHigh - 2, bitmap.pixelsHigh - 3].compactMap { y in
+                        bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
+                    }
+                }
+                let matching = samples.filter { c in
+                    switch name {
+                    case "charging": return c.greenComponent > c.redComponent + 0.20 && c.greenComponent > c.blueComponent + 0.15
+                    case "low": return c.redComponent > c.greenComponent + 0.20 && c.redComponent > c.blueComponent + 0.20
+                    default: return c.redComponent > 0.35 && abs(c.redComponent - c.greenComponent) < 0.08
+                        && abs(c.greenComponent - c.blueComponent) < 0.08
+                    }
+                }
+                #expect(matching.count > 30, "Expected semantic outlined battery for \(name)")
+            }
+        }
+    }
+
+    @Test func seventySevenPercentEtaBannerCentersVisibleGroupAndKeepsWidth() throws {
+        let p = preferences()
+        p.playfulChargingMessages = true
+        p.expandedCharging = false
+        let m = NotchModel(prefs: p)
+        m.isSnapshot = true
+        for notch in [CGSize(width: 175, height: 30), CGSize(width: 200, height: 34)] {
+            m.notchSize = notch
+            m.state = .peek
+            let expectedWidth = max(420, notch.width + 120)
+            for (name, minutes, enabled) in [("pending", nil, true), ("actual", 77, true),
+                                            ("long", 599, true), ("extreme", Int.max, true), ("off", 77, false)] as [(String, Int?, Bool)] {
+                var value = info(77)
+                value.minutesToFull = minutes
+                m.battery = value
+                p.showTimeToFull = enabled
+                #expect(m.chargingBannerVisible)
+                #expect(m.size.width == (enabled ? expectedWidth : max(320, notch.width + 120)))
+                #expect(m.size.height == notch.height + NotchModel.chargingBannerHeight)
+                let renderer = ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120)
+                    .background(Color(white: 0.22)))
+                let image = try #require(renderer.cgImage)
+                let bitmap = NSBitmapImageRep(cgImage: image)
+                var inkX: [Int] = []
+                var greenOutlinePixels = 0
+                var brightPercentagePixels = 0
+                for x in 0..<bitmap.pixelsWide {
+                    var visible = false
+                    for y in 0..<bitmap.pixelsHigh {
+                        guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                        if max(c.redComponent, c.greenComponent, c.blueComponent) > 0.48 { visible = true }
+                        if c.greenComponent > c.redComponent + 0.20 && c.greenComponent > c.blueComponent + 0.15 {
+                            greenOutlinePixels += 1
+                        }
+                        if c.redComponent > 0.8 && c.greenComponent > 0.8 && c.blueComponent > 0.8 { brightPercentagePixels += 1 }
+                    }
+                    if visible { inkX.append(x) }
+                }
+                let first = try #require(inkX.first)
+                let last = try #require(inkX.last)
+                // Pixel-space midpoint of the complete actually visible glyph
+                // group (including both battery and ETA), not a logical frame.
+                #expect(abs(Double(first + last + 1) / 2 - Double(bitmap.pixelsWide) / 2) <= 4,
+                        "Banner \(name) margins differ: \(first) / \(bitmap.pixelsWide - last - 1)")
+                #expect(first > Int((760 - m.size.width) / 2 + 12))
+                #expect(last < Int((760 + m.size.width) / 2 - 12))
+                #expect(greenOutlinePixels > 15)
+                #expect(brightPercentagePixels > 20)
+                if enabled {
+                    let etaInk = (last - 45...last).flatMap { x in
+                        (0..<bitmap.pixelsHigh).compactMap { y in bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) }
+                    }.filter { c in c.redComponent > 0.48 && abs(c.redComponent - c.greenComponent) < 0.1 }
+                    #expect(etaInk.count > 15)
+                }
+                if let output = ProcessInfo.processInfo.environment["NOTCHAKO_BATTERY_SNAPSHOTS"] {
+                    let folder = URL(fileURLWithPath: output)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    let data = try #require(bitmap.representation(using: .png, properties: [:]))
+                    try data.write(to: folder.appendingPathComponent("eta-\(name)-\(Int(notch.width))x\(Int(notch.height)).png"))
+                }
+            }
+        }
+    }
+
     @Test func notificationsAreDeduplicatedAndLifecycleIsRepeatable() {
         let monitor = BatteryMonitor()
         var updates = 0, connections = 0
@@ -100,6 +248,7 @@ import NotchWhoContract
         p.playfulChargingMessages = true
         p.keepBatteryWhileCharging = true
         p.expandedCharging = false
+        p.showTimeToFull = false // this existing fixture isolates playful-copy layout
         let m = NotchModel(prefs: p)
         m.isSnapshot = true
         for notch in [CGSize(width: 175, height: 30), CGSize(width: 200, height: 34)] {
@@ -152,7 +301,7 @@ import NotchWhoContract
         m.updateBattery(detailed, plugChanged: true)
         #expect(m.chargingBannerVisible)
         #expect(m.size.height == m.notchSize.height + 28)
-        #expect(m.size.width == 550)
+        #expect(m.size.width == 520)
         let detailsImage = try #require(ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120).background(Color(white: 0.22))).cgImage)
         if let output = ProcessInfo.processInfo.environment["NOTCHAKO_BATTERY_SNAPSHOTS"] {
             let folder = URL(fileURLWithPath: output)
@@ -434,6 +583,7 @@ import NotchWhoContract
     }
     @Test func notchLayoutsAndPreviewArtifacts() throws {
         let p = preferences()
+        p.showTimeToFull = false // this existing fixture isolates the details preference
         let m = NotchModel(prefs: p)
         m.isSnapshot = true
         m.state = .peek

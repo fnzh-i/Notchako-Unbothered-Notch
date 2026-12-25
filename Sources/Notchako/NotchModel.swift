@@ -147,8 +147,9 @@ final class NotchModel {
     /// Only a compact side-wing indication survives the transient alert deadline.
     private(set) var batteryPeekRetained = false
     var chargingBannerVisible: Bool {
-        !batteryPeekRetained && prefs.dynamicCharging && battery != nil
-            && (prefs.expandedCharging || prefs.playfulChargingMessages)
+        state == .peek && batteryOwnsPeek && !batteryPeekRetained && prefs.dynamicCharging && battery != nil
+            && (prefs.expandedCharging || prefs.playfulChargingMessages
+                || battery?.chargingEstimateText(enabled: prefs.showTimeToFull) != nil)
     }
     static let chargingBannerHeight: CGFloat = 28
     static let chargingWingWidth: CGFloat = 100
@@ -245,9 +246,12 @@ final class NotchModel {
             if chargingBannerVisible {
                 // One readable row below the hardware cutout; optional details use
                 // horizontal space, never a deeper panel.
-                let detailWidth: CGFloat = prefs.expandedCharging
-                    ? (prefs.showTimeToFull && battery?.timeToFull != nil ? 130 : 0)
-                        + (battery?.lowPowerMode == true ? 100 : 0) : 0
+                // Reserve the same width while IOKit is calculating and after
+                // a real estimate arrives. Only preference/state changes alter
+                // the target geometry, not the estimate or the normal timer.
+                let etaWidth: CGFloat = battery?.chargingEstimateText(enabled: prefs.showTimeToFull) != nil ? 100 : 0
+                let powerWidth: CGFloat = prefs.expandedCharging && battery?.lowPowerMode == true ? 100 : 0
+                let detailWidth = etaWidth + powerWidth
                 return CGSize(width: min(Self.maxWidth, max(notchSize.width + 120, 320 + detailWidth)),
                               height: notchSize.height + Self.chargingBannerHeight)
             }

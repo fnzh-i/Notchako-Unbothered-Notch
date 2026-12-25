@@ -172,7 +172,7 @@ private struct PeekView: View {
                     Color.clear.frame(height: hardwareHeight)
                     ChargingPresentation(info: battery, prefs: prefs, expanded: prefs.expandedCharging,
                                          visible: visible, compactBanner: true)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
                 .transition(.opacity)
             } else {

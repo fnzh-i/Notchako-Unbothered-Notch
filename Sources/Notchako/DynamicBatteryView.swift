@@ -37,12 +37,12 @@ struct DynamicBatteryView: View {
     private var compactTint: Color {
         switch info.state {
         case .charging, .fullyCharged: .green
-        case .discharging: (info.reportedPercent ?? 100) <= 20 ? .red : .primary
-        default: .primary
+        case .discharging: (info.reportedPercent ?? 100) <= prefs.lowBatteryThreshold ? .red : .white.opacity(0.65)
+        default: .white.opacity(0.65)
         }
     }
     private var outline: Color {
-        compact ? compactTint : compactBanner ? .white.opacity(0.65) : .primary.opacity(0.65)
+        compact || compactBanner ? compactTint : .primary.opacity(0.65)
     }
     var body: some View {
         HStack(spacing: compact || compactBanner ? 1 : 2) {
@@ -54,7 +54,7 @@ struct DynamicBatteryView: View {
                                 dynamicColor: !compact && prefs.dynamicBatteryColors,
                                 colorPercent: Double(info.reportedPercent ?? 0), energy: active,
                                 animateColor: !compact && motion && prefs.dynamicBatteryColors,
-                                baseColor: compact ? compactTint : .green, cornerRadius: compact ? 1 : 2)
+                                baseColor: compact || compactBanner ? compactTint : .green, cornerRadius: compact ? 1 : 2)
                         .frame(width: g.size.width, height: g.size.height)
                 }
                 .padding(compact ? 1.5 : compactBanner ? 2 : 3)
@@ -169,16 +169,30 @@ struct ChargingPresentation: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(1)
                 }
-                if expanded && prefs.showTimeToFull, let time = info.timeToFull {
-                    Text(time).font(.system(size: 11)).foregroundStyle(.white.opacity(0.72))
+                if let time = info.chargingEstimateText(enabled: prefs.showTimeToFull) {
+                    Text("·")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .accessibilityHidden(true)
+                    Text(time)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 if expanded && info.lowPowerMode {
-                    Text("Low Power Mode").font(.system(size: 11)).foregroundStyle(.white.opacity(0.72))
+                    Text("·")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.45))
+                        .accessibilityHidden(true)
+                    Text("Low Power Mode")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             } else if expanded {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(info.status(playful: prefs.playfulChargingMessages)).font(.system(size: 12, weight: .medium))
-                    if prefs.showTimeToFull, let time = info.timeToFull {
+                    if let time = info.chargingEstimateText(enabled: prefs.showTimeToFull) {
                         Text(time).font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                     if info.lowPowerMode { Text("Low Power Mode").font(.system(size: 10)).foregroundStyle(.secondary) }
@@ -187,6 +201,9 @@ struct ChargingPresentation: View {
             }
         }
         .lineLimit(1)
+        // Resolve the row at its intrinsic width so the enclosing banner
+        // centers the complete group rather than distributing empty slots.
+        .fixedSize(horizontal: compactBanner, vertical: false)
         .accessibilityElement(children: .combine)
     }
 }
