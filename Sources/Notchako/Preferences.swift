@@ -65,7 +65,7 @@ final class Preferences {
         static let lowBatteryAlert = true
         static let lowBatteryThreshold = 20
         static let fullChargeAlert = true
-        static let peekDuration = 2.5
+        static let peekDuration = 2.0
         // Music
         static let showNowPlaying = true
         static let showMusicActivity = true

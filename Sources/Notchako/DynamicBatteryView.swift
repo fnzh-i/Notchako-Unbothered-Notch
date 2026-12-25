@@ -28,6 +28,7 @@ struct DynamicBatteryView: View {
     let prefs: Preferences
     var visible = true
     var compact = false
+    var compactBanner = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
 
@@ -40,11 +41,14 @@ struct DynamicBatteryView: View {
         default: .primary
         }
     }
-    private var outline: Color { compact ? compactTint : .primary.opacity(0.65) }
+    private var outline: Color {
+        compact ? compactTint : compactBanner ? .white.opacity(0.65) : .primary.opacity(0.65)
+    }
     var body: some View {
-        HStack(spacing: compact ? 1 : 2) {
+        HStack(spacing: compact || compactBanner ? 1 : 2) {
             ZStack {
-                RoundedRectangle(cornerRadius: compact ? 2.5 : 4).strokeBorder(outline, lineWidth: compact ? 1 : 1.3)
+                RoundedRectangle(cornerRadius: compact ? 2.5 : compactBanner ? 3 : 4)
+                    .strokeBorder(outline, lineWidth: compact || compactBanner ? 1 : 1.3)
                 GeometryReader { g in
                     BatteryFill(fraction: info.reportedPercent == nil ? 0 : info.fraction,
                                 dynamicColor: !compact && prefs.dynamicBatteryColors,
@@ -53,18 +57,19 @@ struct DynamicBatteryView: View {
                                 baseColor: compact ? compactTint : .green, cornerRadius: compact ? 1 : 2)
                         .frame(width: g.size.width, height: g.size.height)
                 }
-                .padding(compact ? 1.5 : 3)
+                .padding(compact ? 1.5 : compactBanner ? 2 : 3)
                 if info.state == .charging || info.state == .fullyCharged || info.state == .pluggedIn {
                     Image(systemName: info.state == .fullyCharged ? "checkmark" : info.state == .charging ? "bolt.fill" : "pause.fill")
-                        .font(.system(size: compact ? 6.5 : 10, weight: .bold))
+                        .font(.system(size: compact ? 6.5 : compactBanner ? 8 : 10, weight: .bold))
                         .foregroundStyle(.primary)
                         .shadow(color: .black.opacity(0.6), radius: 1)
                         .contentTransition(.symbolEffect(.replace))
                         .transition(.scale(scale: 0.7).combined(with: .opacity))
                 }
             }
-            .frame(width: compact ? 18 : 36, height: compact ? 10 : 18)
-            RoundedRectangle(cornerRadius: 1).fill(outline).frame(width: compact ? 1.5 : 2, height: compact ? 4 : 7)
+            .frame(width: compact ? 18 : compactBanner ? 24 : 36, height: compact ? 10 : compactBanner ? 13 : 18)
+            RoundedRectangle(cornerRadius: 1).fill(outline)
+                .frame(width: compact || compactBanner ? 1.5 : 2, height: compact || compactBanner ? 4 : 7)
         }
         .animation(motion && prefs.animatedBatteryFill ? .easeInOut(duration: 0.65) : nil, value: info.fraction)
         .animation(motion ? .easeInOut(duration: 0.25) : nil, value: info.state)
@@ -148,12 +153,29 @@ struct ChargingPresentation: View {
     let prefs: Preferences
     var expanded = false
     var visible = true
+    var compactBanner = false
+
     var body: some View {
-        HStack(spacing: 12) {
-            DynamicBatteryView(info: info, prefs: prefs, visible: visible)
-            BatteryPercentage(info: info, animated: prefs.dynamicCharging && prefs.rollingBatteryPercentage && visible)
+        HStack(spacing: compactBanner ? 8 : 12) {
+            DynamicBatteryView(info: info, prefs: prefs, visible: visible, compactBanner: compactBanner)
+            BatteryPercentage(info: info, animated: prefs.dynamicCharging && prefs.rollingBatteryPercentage && visible,
+                              width: compactBanner ? nil : 43)
                 .font(.system(size: 14, weight: .semibold))
-            if expanded {
+            if compactBanner {
+                if expanded || prefs.playfulChargingMessages {
+                    Text(info.status(playful: prefs.playfulChargingMessages))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .layoutPriority(1)
+                }
+                if expanded && prefs.showTimeToFull, let time = info.timeToFull {
+                    Text(time).font(.system(size: 11)).foregroundStyle(.white.opacity(0.72))
+                }
+                if expanded && info.lowPowerMode {
+                    Text("Low Power Mode").font(.system(size: 11)).foregroundStyle(.white.opacity(0.72))
+                }
+            } else if expanded {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(info.status(playful: prefs.playfulChargingMessages)).font(.system(size: 12, weight: .medium))
                     if prefs.showTimeToFull, let time = info.timeToFull {
@@ -164,6 +186,7 @@ struct ChargingPresentation: View {
                 .lineLimit(1).minimumScaleFactor(0.8)
             }
         }
+        .lineLimit(1)
         .accessibilityElement(children: .combine)
     }
 }

@@ -309,13 +309,13 @@ private struct AlertsPane: View {
                 Row("Show Estimated Time Until Full") { LiquidToggle(isOn: $prefs.showTimeToFull) }
                 Row("Charging Milestone Notifications") { LiquidToggle(isOn: $prefs.chargingMilestones) }
                 Row("Playful Charging Messages") { LiquidToggle(isOn: $prefs.playfulChargingMessages) }
-                Row("Expanded Presentation") { LiquidToggle(isOn: $prefs.expandedCharging) }
-                Row("Keep Battery Visible While Charging") { LiquidToggle(isOn: $prefs.keepBatteryWhileCharging) }
+                Row("Additional Charging Details") { LiquidToggle(isOn: $prefs.expandedCharging) }
+                Row("Keep Compact Battery Visible") { LiquidToggle(isOn: $prefs.keepBatteryWhileCharging) }
             }
             Card {
                 Text("Battery preview · Simulated").font(.system(size: 12, weight: .semibold))
                 ChargingPresentation(info: previewInfo, prefs: prefs, expanded: prefs.expandedCharging,
-                                     visible: previewVisible && !model.displaySleeping)
+                                     visible: previewVisible && !model.displaySleeping, compactBanner: true)
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
                     .onScrollVisibilityChange { previewVisible = $0 }
                 Row("Percentage", detail: "\(Int(previewPercent))%") {
@@ -332,8 +332,6 @@ private struct AlertsPane: View {
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }
-        .onChange(of: prefs.keepBatteryWhileCharging) { model.chargingPreferencesChanged() }
-        .onChange(of: prefs.dynamicCharging) { model.chargingPreferencesChanged() }
     }
 }
 

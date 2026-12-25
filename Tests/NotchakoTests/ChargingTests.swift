@@ -95,6 +95,161 @@ import NotchWhoContract
         _ = tracker.update(previous: previous, current: info(99, false, false))
         #expect(tracker.delivered.isEmpty)
     }
+    @Test func playfulCompactBannerFoldsToNarrowPersistentWings() throws {
+        let p = preferences()
+        p.playfulChargingMessages = true
+        p.keepBatteryWhileCharging = true
+        p.expandedCharging = false
+        let m = NotchModel(prefs: p)
+        m.isSnapshot = true
+        for notch in [CGSize(width: 175, height: 30), CGSize(width: 200, height: 34)] {
+            m.notchSize = notch
+            m.updateBattery(info(64, false, false), plugChanged: false)
+            m.updateBattery(info(64), plugChanged: true)
+            #expect(m.chargingBannerVisible && !m.batteryPeekRetained)
+            #expect(m.size.height == notch.height + 28)
+            #expect(m.size.width == max(320, notch.width + 120))
+            #expect(m.battery?.status(playful: true) == "We're getting there.")
+            let banner = ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120).background(Color(white: 0.22)))
+            let bannerImage = try #require(banner.cgImage)
+            #expect(bannerImage.width == 760)
+            m.finishBatteryPresentation()
+            #expect(m.state == .peek && m.batteryPeekRetained)
+            #expect(!m.chargingBannerVisible)
+            #expect(m.size.height == notch.height)
+            #expect(m.size.width == notch.width + NotchModel.chargingWingWidth)
+            let wings = ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120).background(Color(white: 0.22)))
+            let wingsImage = try #require(wings.cgImage)
+            #expect(wingsImage.width == 760)
+            // The right wing must contain visible white percentage digits on
+            // black instead of inheriting the desktop's light-appearance text.
+            let bitmap = NSBitmapImageRep(cgImage: wingsImage)
+            let rightWingCenter = Int(380 + notch.width / 2 + NotchModel.chargingWingWidth / 4)
+            let visibleDigits = (rightWingCenter - 18...rightWingCenter + 18).flatMap { x in
+                (0..<bitmap.pixelsHigh).map { y in bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) }
+            }.compactMap { $0 }.filter { $0.redComponent > 0.7 && $0.greenComponent > 0.7 && $0.blueComponent > 0.7 }
+            #expect(visibleDigits.count > 20)
+            if let output = ProcessInfo.processInfo.environment["NOTCHAKO_BATTERY_SNAPSHOTS"] {
+                let folder = URL(fileURLWithPath: output)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                for (name, image) in [("banner", bannerImage), ("wings", wingsImage)] {
+                    let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                    try data.write(to: folder.appendingPathComponent("\(name)-\(Int(notch.width))x\(Int(notch.height)).png"))
+                }
+            }
+        }
+        p.keepBatteryWhileCharging = false
+        m.chargingPreferencesChanged()
+        let idleImage = try #require(ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120).background(Color(white: 0.22))).cgImage)
+        #expect(m.state == .collapsed)
+        #expect(m.size == m.notchSize)
+        p.expandedCharging = true
+        p.showTimeToFull = true
+        var detailed = info(100)
+        detailed.minutesToFull = 125
+        detailed.lowPowerMode = true
+        m.updateBattery(info(100, false, false), plugChanged: true)
+        m.updateBattery(detailed, plugChanged: true)
+        #expect(m.chargingBannerVisible)
+        #expect(m.size.height == m.notchSize.height + 28)
+        #expect(m.size.width == 550)
+        let detailsImage = try #require(ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120).background(Color(white: 0.22))).cgImage)
+        if let output = ProcessInfo.processInfo.environment["NOTCHAKO_BATTERY_SNAPSHOTS"] {
+            let folder = URL(fileURLWithPath: output)
+            for (name, image) in [("idle", idleImage), ("details", detailsImage)] {
+                let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                try data.write(to: folder.appendingPathComponent("\(name).png"))
+            }
+        }
+    }
+
+    @Test func timedAlertExpiresWhileExpandedWithoutResurrecting() async throws {
+        for keep in [false, true] {
+            let p = preferences()
+            p.keepBatteryWhileCharging = keep
+            p.expandedCharging = true
+            p.playfulChargingMessages = true
+            p.peekDuration = 0.1
+            let m = NotchModel(prefs: p)
+            m.updateBattery(info(64, false, false), plugChanged: false)
+            m.updateBattery(info(64), plugChanged: true)
+            m.state = .expanded
+            m.page = .settings
+            try await Task.sleep(for: .milliseconds(220))
+            #expect(m.state == .expanded && m.page == .settings)
+            #expect(m.batteryPeekRetained == keep)
+            m.clickedOutside()
+            #expect(m.state == (keep ? .peek : .collapsed))
+            #expect(m.size.height == m.notchSize.height)
+        }
+    }
+
+    @Test func automaticGeometryChangeReconcilesPointerWithoutPolling() {
+        let p = preferences()
+        p.expandedCharging = true
+        p.keepBatteryWhileCharging = true
+        let m = NotchModel(prefs: p)
+        var heights: [CGFloat] = []
+        m.chargingGeometryChanged = { heights.append(m.size.height) }
+        m.updateBattery(info(64, false, false), plugChanged: false)
+        m.updateBattery(info(64), plugChanged: true)
+        for percent in 65...68 { m.updateBattery(info(percent), plugChanged: false) }
+        m.finishBatteryPresentation()
+        m.updateBattery(info(68, false, false), plugChanged: true)
+        #expect(heights == [m.notchSize.height + 28, m.notchSize.height, m.notchSize.height])
+    }
+
+    @Test func savedDurationAndReplacementDeadlineAreIndependent() async throws {
+        let p = preferences()
+        p.peekDuration = 0.30
+        p.expandedCharging = true
+        let m = NotchModel(prefs: p)
+        m.battery = info(64)
+        m.showPeek(.charging)
+        try await Task.sleep(for: .milliseconds(180))
+        m.showPeek(.charging)
+        try await Task.sleep(for: .milliseconds(160))
+        #expect(m.state == .peek && m.chargingBannerVisible)
+        try await Task.sleep(for: .milliseconds(220))
+        #expect(m.state == .collapsed)
+        #expect(p.peekDuration == 0.30)
+    }
+
+    @Test func firstReadingAndPreferenceToggleUseSideWingsWithoutBanner() {
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        p.expandedCharging = true
+        let m = NotchModel(prefs: p)
+        m.updateBattery(info(64), plugChanged: false)
+        #expect(m.batteryPeekRetained && !m.chargingBannerVisible)
+        #expect(m.size.height == m.notchSize.height)
+        p.keepBatteryWhileCharging = false
+        m.chargingPreferencesChanged()
+        #expect(m.state == .collapsed)
+        p.keepBatteryWhileCharging = true
+        m.chargingPreferencesChanged()
+        #expect(m.batteryPeekRetained)
+        p.resetToDefaults()
+        m.chargingPreferencesChanged()
+        #expect(m.state == .collapsed)
+    }
+
+    #if NOTCHWHO_EXTENSION
+    @Test func persistentBatteryReturnsAfterNotchWhoWithoutTransient() {
+        let p = preferences()
+        p.keepBatteryWhileCharging = true
+        p.expandedCharging = true
+        let m = NotchModel(prefs: p, extensions: makeTestHost().0)
+        m.updateBattery(info(64), plugChanged: false)
+        #expect(m.batteryPeekRetained)
+        m.notchWhoPhaseChanged(.searching)
+        #expect(!m.batteryPeekRetained && m.peekKind == .notchWho(.searching))
+        m.notchWhoPhaseChanged(.idle)
+        #expect(m.batteryPeekRetained && m.peekKind == .charging)
+        #expect(m.size.height == m.notchSize.height)
+    }
+    #endif
+
     @Test func percentageChangesDoNotExpandAgainAndDisconnectRestores() {
         let m = NotchModel(prefs: preferences())
         m.updateBattery(info(44, false, false), plugChanged: false)
@@ -287,7 +442,7 @@ import NotchWhoContract
             m.notchSize = notch
             for expanded in [false, true] {
                 p.expandedCharging = expanded
-                #expect(m.size.height == notch.height + (expanded ? 66 : 0))
+                #expect(m.size.height == notch.height + (expanded ? NotchModel.chargingBannerHeight : 0))
                 let renderer = ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 180))
                 #expect(renderer.cgImage != nil)
             }

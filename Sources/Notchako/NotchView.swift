@@ -36,6 +36,8 @@ struct NotchView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .preferredColorScheme(.dark)
         .fluidMotion(.notch)
+        .onChange(of: model.prefs.keepBatteryWhileCharging) { model.chargingPreferencesChanged() }
+        .onChange(of: model.prefs.dynamicCharging) { model.chargingPreferencesChanged() }
         .transaction { transaction in
             if reduceMotion { transaction.animation = nil; transaction.disablesAnimations = true }
         }
@@ -91,14 +93,18 @@ struct NotchView: View {
             } else {
                 PeekView(kind: model.peekKind, battery: model.battery,
                          notchWidth: model.notchSize.width, totalWidth: model.size.width,
-                         prefs: model.prefs, visible: !model.displaySleeping && !model.isSnapshot, hardwareHeight: model.notchSize.height)
+                         prefs: model.prefs, visible: !model.displaySleeping && !model.isSnapshot,
+                         hardwareHeight: model.notchSize.height, showBanner: model.chargingBannerVisible,
+                         retained: model.batteryPeekRetained)
                     .frame(height: model.size.height)
                     .transition(.notchContent)
             }
             #else
             PeekView(kind: model.peekKind, battery: model.battery,
                      notchWidth: model.notchSize.width, totalWidth: model.size.width,
-                         prefs: model.prefs, visible: !model.displaySleeping && !model.isSnapshot, hardwareHeight: model.notchSize.height)
+                         prefs: model.prefs, visible: !model.displaySleeping && !model.isSnapshot,
+                         hardwareHeight: model.notchSize.height, showBanner: model.chargingBannerVisible,
+                         retained: model.batteryPeekRetained)
                 .frame(height: model.size.height)
                 .transition(.notchContent)
             #endif
@@ -142,6 +148,8 @@ private struct PeekView: View {
     let prefs: Preferences
     let visible: Bool
     var hardwareHeight: CGFloat = 32
+    var showBanner = false
+    var retained = false
 
     var body: some View {
         Group {
@@ -152,24 +160,31 @@ private struct PeekView: View {
             #endif
         }
         .font(.system(size: 13, weight: .semibold))
-        .padding(.horizontal, 14)
+        // The notch is black regardless of desktop appearance.
+        .foregroundStyle(.white)
+        .padding(.horizontal, retained ? 8 : 14)
     }
 
     @ViewBuilder private var batteryContent: some View {
         if prefs.dynamicCharging, let battery {
-            if prefs.expandedCharging {
+            if showBanner {
                 VStack(spacing: 0) {
                     Color.clear.frame(height: hardwareHeight)
-                    ChargingPresentation(info: battery, prefs: prefs, expanded: true, visible: visible)
+                    ChargingPresentation(info: battery, prefs: prefs, expanded: prefs.expandedCharging,
+                                         visible: visible, compactBanner: true)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .transition(.opacity)
             } else {
-                HStack {
-                    DynamicBatteryView(info: battery, prefs: prefs, visible: visible)
-                        .frame(width: max(0, (totalWidth - notchWidth) / 2 - 14))
-                    Spacer(minLength: notchWidth)
-                    BatteryPercentage(info: battery, animated: prefs.rollingBatteryPercentage && visible)
+                let wingWidth = max(0, (totalWidth - notchWidth) / 2 - (retained ? 8 : 14))
+                HStack(spacing: 0) {
+                    DynamicBatteryView(info: battery, prefs: prefs, visible: visible && !retained, compact: true)
+                        .frame(width: wingWidth)
+                    Color.clear.frame(width: notchWidth)
+                    BatteryPercentage(info: battery, animated: prefs.rollingBatteryPercentage && visible, width: nil)
+                        .frame(width: wingWidth)
                 }
+                .transition(.opacity)
             }
         } else {
             HStack {
