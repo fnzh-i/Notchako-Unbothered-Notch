@@ -29,6 +29,12 @@ struct BatteryInfo: Equatable {
         guard state == .charging, let minutesToFull, minutesToFull > 0 else { return nil }
         return minutesToFull < 60 ? "\(minutesToFull) min until full" : "\(minutesToFull / 60)h \(minutesToFull % 60)m until full"
     }
+    /// Display an honest pending state while macOS calculates a fresh estimate.
+    /// Never preserve a previous estimate after a nil reading or a state change.
+    func chargingEstimateText(enabled: Bool) -> String? {
+        guard enabled, state == .charging else { return nil }
+        return timeToFull ?? "Calculating…"
+    }
     func status(playful: Bool) -> String {
         switch state {
         case .unavailable: return "Battery unavailable"

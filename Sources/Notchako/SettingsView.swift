@@ -161,10 +161,9 @@ struct MusicPane: View {
 
     var body: some View {
         @Bindable var prefs = model.prefs
-        let enabled = Binding(get: { prefs.showNowPlaying }, set: { model.setNowPlayingEnabled($0) })
         VStack(alignment: .leading, spacing: 10) {
             Card {
-                Row("Show now playing") { LiquidToggle(isOn: enabled) }
+                Row("Show now playing") { LiquidToggle(isOn: $prefs.showNowPlaying) }
                 Row("Show while closed") { LiquidToggle(isOn: $prefs.showMusicActivity) }
                     .dimmed(!prefs.showNowPlaying)
                 Row("Bars") {
@@ -207,8 +206,6 @@ struct MusicPane: View {
             }
             #endif
         }
-        .onChange(of: prefs.showMusicActivity) { model.musicChanged() }
-        .onChange(of: prefs.visualizerMode) { model.musicChanged() }
     }
 
     private var status: String {
@@ -281,6 +278,7 @@ private struct AlertsPane: View {
     @State private var previewVisible = false
     @State private var previewPercent = 45.0
     @State private var previewState = BatteryInfo.State.charging
+    @State private var previewBlocked = false
 
     private var previewInfo: BatteryInfo {
         BatteryInfo(percent: Int(previewPercent), isCharging: previewState == .charging,
@@ -300,6 +298,19 @@ private struct AlertsPane: View {
                 Row("Charging Presentation Duration", detail: seconds(prefs.peekDuration, decimals: 1)) {
                     LiquidSlider(value: $prefs.peekDuration, range: 1...10)
                 }
+                PillButton("Preview Charging Animation", symbol: "bolt.circle") {
+                    previewBlocked = !model.previewChargingAnimation()
+                }
+                Text("Simulated; no changes to Mac battery or power settings.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                if !prefs.dynamicCharging || !prefs.showTimeToFull {
+                    Text("Enable Dynamic Charging and Estimated Time Until Full to preview the ETA transition.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                if previewBlocked {
+                    Text("Music or a live alert is showing. Try again when it finishes.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
             }
             Card {
                 Row("Animated Battery Fill") { LiquidToggle(isOn: $prefs.animatedBatteryFill) }
@@ -309,13 +320,13 @@ private struct AlertsPane: View {
                 Row("Show Estimated Time Until Full") { LiquidToggle(isOn: $prefs.showTimeToFull) }
                 Row("Charging Milestone Notifications") { LiquidToggle(isOn: $prefs.chargingMilestones) }
                 Row("Playful Charging Messages") { LiquidToggle(isOn: $prefs.playfulChargingMessages) }
-                Row("Expanded Presentation") { LiquidToggle(isOn: $prefs.expandedCharging) }
-                Row("Keep Battery Visible While Charging") { LiquidToggle(isOn: $prefs.keepBatteryWhileCharging) }
+                Row("Additional Charging Details") { LiquidToggle(isOn: $prefs.expandedCharging) }
+                Row("Keep Compact Battery Visible") { LiquidToggle(isOn: $prefs.keepBatteryWhileCharging) }
             }
             Card {
                 Text("Battery preview · Simulated").font(.system(size: 12, weight: .semibold))
                 ChargingPresentation(info: previewInfo, prefs: prefs, expanded: prefs.expandedCharging,
-                                     visible: previewVisible && !model.displaySleeping)
+                                     visible: previewVisible && !model.displaySleeping, compactBanner: true)
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
                     .onScrollVisibilityChange { previewVisible = $0 }
                 Row("Percentage", detail: "\(Int(previewPercent))%") {
@@ -332,8 +343,6 @@ private struct AlertsPane: View {
                     .font(.system(size: 10)).foregroundStyle(.secondary)
             }
         }
-        .onChange(of: prefs.keepBatteryWhileCharging) { model.chargingPreferencesChanged() }
-        .onChange(of: prefs.dynamicCharging) { model.chargingPreferencesChanged() }
     }
 }
 

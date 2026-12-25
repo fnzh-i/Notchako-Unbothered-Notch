@@ -230,7 +230,7 @@ final class NowPlayingController {
     }
 
     /// Dev tools only: show made-up music in snapshots.
-    func preview(_ info: NowPlayingInfo, artwork: NSImage?) {
+    func preview(_ info: NowPlayingInfo?, artwork: NSImage?) {
         self.info = info
         self.artwork = artwork
         artworkAccent = artwork.flatMap(Self.accent(of:))

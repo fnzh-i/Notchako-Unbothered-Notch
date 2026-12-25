@@ -8,7 +8,7 @@
 
 **Notchako** turns the notch on your MacBook into something useful, without slowing your Mac down.
 
-Hover over the notch and it flows open: mid-motion it takes the shape of the shades from the logo (rounded lenses and a nose-bridge arch), then settles into a clean, straight-edged panel. It flows back into the notch the same way when you leave. Plug in your charger and a battery indicator slides out from the sides. Check yourself in the built-in camera mirror. Numbers roll into place like an odometer, and text rises through a soft fade.
+Hover over the notch and it flows open: mid-motion it takes the shape of the shades from the logo (rounded lenses and a nose-bridge arch), then settles into a clean, straight-edged panel. It flows back into the notch the same way when you leave. Plug in your charger and a compact battery notification flows out of the notch. Check yourself in the built-in camera mirror. Numbers roll into place like an odometer, and text rises through a soft fade.
 
 ## Why Notchako?
 
@@ -23,8 +23,8 @@ Hover over the notch and it flows open: mid-motion it takes the shape of the sha
 | State | What it shows |
 |---|---|
 | **Collapsed** | Blends into the hardware notch |
-| **Peek** | Slides out sideways when you plug in your charger |
-| **Music (closed)** | While music plays, the notch grows small "wings": album art on the left, bouncing bars on the right |
+| **Peek** | A compact, content-sized battery notification when charging or receiving a battery alert |
+| **Music (closed)** | While music plays, the notch grows small "wings": album art on the left, bouncing bars on the right; music takes priority over charging activity |
 | **Expanded** (on hover) | Your widgets (clock, now playing, calendar, notes, app shortcuts) and battery, plus Home, Shelf, Customize, Mirror and Settings buttons along the top (the one you are on shows a filled icon) |
 | **Mirror** | A live camera preview, so you can check yourself before a call. By default a camera icon sits next to the gear; click it and the notch grows while the button pours down into a live mirror tile (press the slashed camera next to the gear to turn it off); you can switch to a full-size mirror instead |
 
@@ -83,6 +83,8 @@ Small "peek" alerts slide out of the notch when:
 - the battery is fully charged
 - the battery drops to your low-battery level (default 20%)
 
+Charging details fit the content, with an outline and fill that share the same dynamic battery colour when that option is enabled. Estimated time until full comes from macOS; the banner shows **Calculating…** while an estimate is unavailable and gives a late estimate a brief, bounded reading window before folding away. The optional compact charging indicator returns when music pauses or stops, if charging is still active below 100%. It folds at a reported 100%, while the optional full-charge notification remains tied to the system-confirmed state.
+
 ### Settings
 
 Click the gear in the open notch and the settings pour out of the notch itself, in the same style. Click the gear again, or anywhere outside, to pour them back in.
@@ -91,7 +93,7 @@ Click the gear in the open notch and the settings pour out of the notch itself, 
 - **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
 - **Music:** show now playing, show the wings while closed, bars (Live audio or Animated), colour from album art, app icon
 - **Sounds:** on/off, volume, bubble size, pop on hover, pop on click, with Try it buttons
-- **Alerts:** turn each alert on or off, set the low-battery level and how long alerts stay on screen, and try each one
+- **Alerts:** turn alerts and charging details on or off, choose the low-battery level and presentation duration, and use **Preview Charging Animation** to simulate the charging banner and late estimate without changing the Mac’s battery or power settings
 - **About:** version and credits
 - **Extensions** (Direct and the App Store build that works with extensions): one card per extension with what it does, its version and state, an on/off switch, a button for its own window and, when something is wrong, what to do about it
 

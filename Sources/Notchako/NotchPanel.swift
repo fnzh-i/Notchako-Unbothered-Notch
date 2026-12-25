@@ -56,6 +56,7 @@ final class NotchPanelController {
         reposition()
         panel.orderFrontRegardless()
         model.releaseKeyboard = { [weak self] in self?.releaseKeyboard() }
+        model.chargingGeometryChanged = { [weak self] in self?.reconcileChargingHover() }
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -119,6 +120,15 @@ final class NotchPanelController {
             ? CGSize(width: model.size.width + 2 * model.topRadius, height: model.size.height)
             : CGSize(width: model.size.width + 24, height: model.notchSize.height + 6)
         return NSRect(x: centerX - s.width / 2, y: topY - s.height, width: s.width, height: s.height + 2)
+    }
+
+    /// An automatic battery contraction may remove a wing under a stationary
+    /// pointer. Release that old hit area without opening under a new pointer.
+    private func reconcileChargingHover() {
+        guard isHovering, !hotRect().contains(NSEvent.mouseLocation) else { return }
+        isHovering = false
+        panel.ignoresMouseEvents = true
+        model.hoverEnded()
     }
 
     private func clickedOutside() {

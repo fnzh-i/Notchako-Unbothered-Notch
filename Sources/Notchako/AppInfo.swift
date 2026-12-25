@@ -22,6 +22,11 @@ enum AppInfo {
     }()
 
     static var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.1"
+        #if DIRECT_DISTRIBUTION
+        let fallback = "1.2.2"
+        #else
+        let fallback = "1.2.1"
+        #endif
+        return Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? fallback
     }
 }
