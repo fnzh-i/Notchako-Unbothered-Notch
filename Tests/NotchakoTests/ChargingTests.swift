@@ -338,31 +338,115 @@ import NotchWhoContract
     }
     #endif
 
-    @Test func compactBannerSemanticOutlineUsesGreenRedAndNeutral() throws {
+    /// Compare color ratios rather than absolute intensity so edge anti-aliasing
+    /// cannot disguise an incorrect hue or confuse the white bolt with fill.
+    private func matchesTint(_ color: NSColor, _ tint: BatteryTint) -> Bool {
+        guard let c = color.usingColorSpace(.deviceRGB),
+              let expected = NSColor(srgbRed: tint.red, green: tint.green, blue: tint.blue, alpha: 1).usingColorSpace(.deviceRGB) else { return false }
+        let peak = max(c.redComponent, c.greenComponent, c.blueComponent)
+        let ref = max(expected.redComponent, expected.greenComponent, expected.blueComponent)
+        guard peak > 0.20 && ref > 0 else { return false }
+        return abs(c.redComponent / peak - expected.redComponent / ref) < 0.14
+            && abs(c.greenComponent / peak - expected.greenComponent / ref) < 0.14
+            && abs(c.blueComponent / peak - expected.blueComponent / ref) < 0.14
+    }
+
+    @Test func semanticOffAndUnknownTintStayTruthful() throws {
         let p = preferences()
-        for dynamic in [false, true] {
-            p.dynamicBatteryColors = dynamic
-            for (name, battery) in [("charging", info(77)), ("low", info(15, false, false)),
-                                    ("paused", info(77, false)), ("unavailable", BatteryInfo.decode(nil, lowPowerMode: false))] {
-                let renderer = ImageRenderer(content: DynamicBatteryView(info: battery, prefs: p, visible: false, compactBanner: true)
-                    .foregroundStyle(.white).background(.black))
-                renderer.scale = 4
+        p.dynamicBatteryColors = false
+        for (name, battery, expected) in [
+            ("charging", info(77), BatteryTint.charging),
+            ("full", info(100, false, true, charged: true), .charging),
+            ("low", info(15, false, false), .low),
+            ("paused", info(77, false), .neutral),
+            ("on-battery", info(77, false, false), .neutral),
+            ("unavailable", BatteryInfo.decode(nil, lowPowerMode: false), .neutral),
+            ("no-battery", BatteryInfo.decode([], lowPowerMode: false), .neutral)
+        ] {
+            #expect(BatteryTint.resolved(info: battery, dynamicColors: false, lowThreshold: 20) == expected)
+            if battery.reportedPercent == nil {
+                #expect(BatteryTint.resolved(info: battery, dynamicColors: true, lowThreshold: 20) == .neutral)
+            }
+            let renderer = ImageRenderer(content: DynamicBatteryView(info: battery, prefs: p, visible: false, compactBanner: true)
+                .foregroundStyle(.white).background(.black))
+            renderer.scale = 4
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            // Top/bottom edges exclude the proportional fill and symbol.
+            let samples = (16..<80).flatMap { x in
+                [1, 2, bitmap.pixelsHigh - 2, bitmap.pixelsHigh - 3].compactMap { y in bitmap.colorAt(x: x, y: y) }
+            }
+            #expect(samples.filter { matchesTint($0, expected) }.count > 30, "Expected semantic border for \(name)")
+            let tip = try #require(bitmap.colorAt(x: bitmap.pixelsWide - 3, y: bitmap.pixelsHigh / 2))
+            #expect(matchesTint(tip, expected))
+            if battery.reportedPercent == nil {
+                let interior = (8..<88).flatMap { x in (8..<44).compactMap { y in bitmap.colorAt(x: x, y: y) } }
+                #expect(interior.filter { matchesTint($0, .neutral) }.isEmpty)
+            }
+        }
+    }
+
+    @Test func dynamicPaletteMatchesStrokeTipAndProportionalFillAtEveryIconSize() throws {
+        let p = preferences()
+        p.dynamicBatteryColors = true
+        let scale: CGFloat = 8
+        let variants: [(String, Bool, Bool, CGFloat, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+            ("full", false, false, 36, 18, 3, 2, 2),
+            ("banner", false, true, 24, 13, 2, 1, 1.5),
+            ("wing", true, false, 18, 10, 1.5, 1, 1.5)
+        ]
+        for (name, compact, banner, body, height, pad, gap, tipWidth) in variants {
+            for percent in [0, 1, 15, 20, 40, 60, 77, 100] {
+                let battery = info(percent)
+                let target = BatteryTint.resolved(info: battery, dynamicColors: true, lowThreshold: p.lowBatteryThreshold)
+                let palette = BatteryPalette.rgb(Double(percent))
+                #expect(abs(target.red - palette.0) < 0.000001)
+                #expect(abs(target.green - palette.1) < 0.000001)
+                #expect(abs(target.blue - palette.2) < 0.000001)
+                let renderer = ImageRenderer(content: DynamicBatteryView(info: battery, prefs: p, visible: false,
+                    compact: compact, compactBanner: banner).foregroundStyle(.white).background(.black))
+                renderer.scale = scale
                 let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
-                // Top/bottom edges exclude the interior proportional fill.
-                let samples = (16..<80).flatMap { x in
-                    [1, 2, bitmap.pixelsHigh - 2, bitmap.pixelsHigh - 3].compactMap { y in
-                        bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)
+                #expect(bitmap.pixelsWide == Int((body + gap + tipWidth) * scale))
+                #expect(bitmap.pixelsHigh == Int(height * scale))
+
+                // Independent regions: top stroke, terminal center, and
+                // proportional interior. White bolt pixels fail the hue test.
+                let strokePixels = (Int(body * scale * 0.30)..<Int(body * scale * 0.70)).flatMap { x in
+                    (1..<Int(scale * 0.75)).compactMap { y in bitmap.colorAt(x: x, y: y) }
+                }
+                #expect(strokePixels.filter { matchesTint($0, target) }.count > 20, "\(name) \(percent)% stroke")
+                let tipX = Int((body + gap + tipWidth / 2) * scale)
+                let tip = try #require(bitmap.colorAt(x: tipX, y: bitmap.pixelsHigh / 2))
+                #expect(matchesTint(tip, target), "\(name) \(percent)% terminal")
+
+                let left = Int(pad * scale)
+                let right = Int((body - pad) * scale)
+                let top = Int(pad * scale)
+                let bottom = Int((height - pad) * scale)
+                let matching = (top..<bottom).map { y in
+                    (left..<right).filter { x in
+                        guard let c = bitmap.colorAt(x: x, y: y) else { return false }
+                        return matchesTint(c, target)
                     }
                 }
-                let matching = samples.filter { c in
-                    switch name {
-                    case "charging": return c.greenComponent > c.redComponent + 0.20 && c.greenComponent > c.blueComponent + 0.15
-                    case "low": return c.redComponent > c.greenComponent + 0.20 && c.redComponent > c.blueComponent + 0.20
-                    default: return c.redComponent > 0.35 && abs(c.redComponent - c.greenComponent) < 0.08
-                        && abs(c.greenComponent - c.blueComponent) < 0.08
-                    }
+                let widest = try #require(matching.max(by: { $0.count < $1.count }))
+                let expectedFill = (body - 2 * pad) * scale * CGFloat(percent) / 100
+                if percent == 0 { #expect(widest.isEmpty, "\(name) empty zero fill") }
+                else if percent == 1 { #expect(!widest.isEmpty, "\(name) visible 1% fill") }
+                else {
+                    #expect(CGFloat(widest.count) >= max(expectedFill * 0.6, expectedFill - 28), "\(name) \(percent)% proportional fill")
                 }
-                #expect(matching.count > 30, "Expected semantic outlined battery for \(name)")
+                if let last = widest.last {
+                    #expect(CGFloat(last) < CGFloat(left) + expectedFill + 3, "\(name) \(percent)% fill exceeds actual percentage")
+                }
+
+                if let output = ProcessInfo.processInfo.environment["NOTCHAKO_BATTERY_SNAPSHOTS"],
+                   [0, 15, 40, 77, 100].contains(percent) {
+                    let folder = URL(fileURLWithPath: output)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    let data = try #require(bitmap.representation(using: .png, properties: [:]))
+                    try data.write(to: folder.appendingPathComponent("palette-\(name)-\(percent).png"))
+                }
             }
         }
     }
@@ -1004,7 +1088,9 @@ import NotchWhoContract
         for charging in [false, true] {
             for dynamic in [false, true] {
                 p.dynamicCharging = dynamic
-                let renderer = ImageRenderer(content: DynamicBatteryView(info: info(percent, charging), prefs: p, visible: false)
+                let battery = info(percent, charging, charging)
+                let target = BatteryTint.resolved(info: battery, dynamicColors: false, lowThreshold: p.lowBatteryThreshold)
+                let renderer = ImageRenderer(content: DynamicBatteryView(info: battery, prefs: p, visible: false)
                     .foregroundStyle(.white).background(.black))
                 renderer.scale = 4
                 let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
@@ -1014,8 +1100,8 @@ import NotchWhoContract
                 // has 30 points of available width (36 less two 3pt insets).
                 let rows = (18...24).map { y in
                     (12..<132).filter { x in
-                        guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
-                        return c.greenComponent > c.redComponent + 0.15 && c.greenComponent > c.blueComponent + 0.15
+                        guard let c = bitmap.colorAt(x: x, y: y) else { return false }
+                        return matchesTint(c, target)
                     }
                 }
                 let widest = try #require(rows.max(by: { $0.count < $1.count }))
@@ -1057,22 +1143,23 @@ import NotchWhoContract
     @Test(arguments: [15, 21, 50, 100])
     func compactBadgeKeepsPercentageLeftAndIconSmall(_ percent: Int) throws {
         let p = preferences()
-        p.dynamicBatteryColors = true // compact charging tint remains green
+        p.dynamicBatteryColors = true
+        let target = BatteryTint.resolved(info: info(percent), dynamicColors: true, lowThreshold: p.lowBatteryThreshold)
         let renderer = ImageRenderer(content: BatteryBadge(info: info(percent), prefs: p, visible: false)
             .foregroundStyle(.white).background(.black))
         renderer.scale = 4
         let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
         #expect(bitmap.pixelsWide < 260)
         #expect(bitmap.pixelsHigh <= 76)
-        let green = (0..<bitmap.pixelsWide).filter { x in
+        let tinted = (0..<bitmap.pixelsWide).filter { x in
             (0..<bitmap.pixelsHigh).contains { y in
-                guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
-                return c.greenComponent > c.redComponent + 0.15 && c.greenComponent > c.blueComponent + 0.15
+                guard let c = bitmap.colorAt(x: x, y: y) else { return false }
+                return matchesTint(c, target)
             }
         }
-        let first = try #require(green.first)
-        let last = try #require(green.last)
-        #expect(first > bitmap.pixelsWide / 2) // all green pixels are right of the label
+        let first = try #require(tinted.first)
+        let last = try #require(tinted.last)
+        #expect(first > bitmap.pixelsWide / 2) // all tinted pixels are right of the label
         #expect(last - first < 84) // original approx. 20pt glyph, not the large 40pt glyph
         let icon = ImageRenderer(content: DynamicBatteryView(info: info(percent), prefs: p, visible: false, compact: true)
             .foregroundStyle(.white).background(.black))
@@ -1080,12 +1167,12 @@ import NotchWhoContract
         let glyph = NSBitmapImageRep(cgImage: try #require(icon.cgImage))
         #expect(glyph.pixelsHigh == 40)
         #expect(glyph.pixelsWide == 82)
-        // Interior rows exclude the green outline. Fill must never extend past
+        // Interior rows exclude the palette outline. Fill must never extend past
         // the actual percentage, even with the compact charging bolt visible.
         let rows = (10...14).map { y in
             (6..<66).filter { x in
-                guard let c = glyph.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
-                return c.greenComponent > c.redComponent + 0.15 && c.greenComponent > c.blueComponent + 0.15
+                guard let c = glyph.colorAt(x: x, y: y) else { return false }
+                return matchesTint(c, target)
             }
         }
         let widest = try #require(rows.max(by: { $0.count < $1.count }))

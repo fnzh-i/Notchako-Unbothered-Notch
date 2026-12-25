@@ -82,6 +82,34 @@ struct ChargingBannerLayout {
     }
 }
 
+/// A single resolved RGBA tint owns the entire icon. Missing readings cannot
+/// be interpreted as 0%; valid zero is deliberately red in the dynamic palette.
+struct BatteryTint: Equatable {
+    var red: Double
+    var green: Double
+    var blue: Double
+    var opacity: Double = 1
+
+    var color: Color { Color(red: red, green: green, blue: blue, opacity: opacity) }
+
+    static let neutral = Self(red: 1, green: 1, blue: 1, opacity: 0.65)
+    static let charging = Self(red: 52.0 / 255, green: 199.0 / 255, blue: 89.0 / 255)
+    static let low = Self(red: 1, green: 69.0 / 255, blue: 58.0 / 255)
+
+    static func resolved(info: BatteryInfo, dynamicColors: Bool, lowThreshold: Int) -> Self {
+        guard let percent = info.reportedPercent else { return .neutral }
+        if dynamicColors {
+            let c = BatteryPalette.rgb(Double(percent))
+            return Self(red: c.0, green: c.1, blue: c.2)
+        }
+        switch info.state {
+        case .charging, .fullyCharged: return .charging
+        case .discharging: return percent <= lowThreshold ? .low : .neutral
+        default: return .neutral
+        }
+    }
+}
+
 struct DynamicBatteryView: View {
     let info: BatteryInfo
     let prefs: Preferences
@@ -91,76 +119,110 @@ struct DynamicBatteryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var appeared = false
 
-    private var motion: Bool { prefs.dynamicCharging && !reduceMotion && visible && !info.lowPowerMode }
+    private var motion: Bool {
+        // Missing readings snap empty and neutral rather than fading a stale
+        // reported percentage or tint through an unavailable state.
+        prefs.dynamicCharging && !reduceMotion && visible && !info.lowPowerMode && info.reportedPercent != nil
+    }
     private var active: Bool { motion && appeared && prefs.chargingEnergyEffect && info.state == .charging }
-    private var compactTint: Color {
-        switch info.state {
-        case .charging, .fullyCharged: .green
-        case .discharging: (info.reportedPercent ?? 100) <= prefs.lowBatteryThreshold ? .red : .white.opacity(0.65)
-        default: .white.opacity(0.65)
+    private var tint: BatteryTint {
+        .resolved(info: info, dynamicColors: prefs.dynamicBatteryColors, lowThreshold: prefs.lowBatteryThreshold)
+    }
+    private var fraction: Double { info.reportedPercent == nil ? 0 : info.fraction }
+
+    var body: some View {
+        let animateFill = motion && prefs.animatedBatteryFill
+        BatteryGlyph(fraction: fraction, tint: tint, state: info.state, compact: compact,
+                     compactBanner: compactBanner, energy: active, motion: motion, animateFill: animateFill)
+            // One RGBA timeline drives stroke, terminal and fill. Disabled
+            // fill animation snaps only the fraction, not the shared tint.
+            .animation(motion ? .easeInOut(duration: 0.60) : nil,
+                       value: BatteryGlyphKey(tint: tint, fraction: animateFill ? fraction : 0))
+            .phaseAnimator([false, true], trigger: appeared && info.state == .fullyCharged) { content, pulse in
+                content.scaleEffect(pulse && info.state == .fullyCharged && motion ? 1.06 : 1)
+            } animation: { _ in motion ? .easeInOut(duration: 0.3) : .linear(duration: 0) }
+            .onAppear { appeared = true }
+            .onDisappear { appeared = false }
+            .accessibilityLabel("\(info.reportedPercent.map { "\($0) percent, " } ?? "")\(info.status(playful: false))")
+            .transaction { if !motion { $0.disablesAnimations = true } }
+    }
+}
+
+private struct BatteryGlyphKey: Equatable {
+    let tint: BatteryTint
+    let fraction: Double
+}
+
+/// Interpolate the tint exactly once, then use that same presentation color
+/// for every piece of the glyph. The individual shapes do not run their own
+/// color transitions or chase one another with different timing.
+private struct BatteryGlyph: View, Animatable {
+    var fraction: Double
+    var tint: BatteryTint
+    let state: BatteryInfo.State
+    let compact: Bool
+    let compactBanner: Bool
+    let energy: Bool
+    let motion: Bool
+    let animateFill: Bool
+
+    typealias TintData = AnimatablePair<AnimatablePair<Double, Double>, AnimatablePair<Double, Double>>
+    var animatableData: AnimatablePair<Double, TintData> {
+        get {
+            .init(animateFill ? fraction : 0,
+                  .init(.init(tint.red, tint.green), .init(tint.blue, tint.opacity)))
+        }
+        set {
+            if animateFill { fraction = newValue.first }
+            tint = BatteryTint(red: newValue.second.first.first, green: newValue.second.first.second,
+                               blue: newValue.second.second.first, opacity: newValue.second.second.second)
         }
     }
-    private var outline: Color {
-        compact || compactBanner ? compactTint : .primary.opacity(0.65)
-    }
+
     var body: some View {
+        let color = tint.color
         HStack(spacing: compact ? 1 : compactBanner ? ChargingBannerLayout.iconGap : 2) {
             ZStack {
                 RoundedRectangle(cornerRadius: compact ? 2.5 : compactBanner ? 3 : 4)
-                    .strokeBorder(outline, lineWidth: compact || compactBanner ? 1 : 1.3)
+                    .strokeBorder(color, lineWidth: compact || compactBanner ? 1 : 1.3)
+                    .transaction { $0.animation = nil }
                 GeometryReader { g in
-                    BatteryFill(fraction: info.reportedPercent == nil ? 0 : info.fraction,
-                                dynamicColor: !compact && prefs.dynamicBatteryColors,
-                                colorPercent: Double(info.reportedPercent ?? 0), energy: active,
-                                animateColor: !compact && motion && prefs.dynamicBatteryColors,
-                                baseColor: compact || compactBanner ? compactTint : .green, cornerRadius: compact ? 1 : 2)
+                    BatteryFill(fraction: fraction, tint: color, energy: energy, cornerRadius: compact ? 1 : 2)
                         .frame(width: g.size.width, height: g.size.height)
                 }
                 .padding(compact ? 1.5 : compactBanner ? 2 : 3)
-                if info.state == .charging || info.state == .fullyCharged || info.state == .pluggedIn {
-                    Image(systemName: info.state == .fullyCharged ? "checkmark" : info.state == .charging ? "bolt.fill" : "pause.fill")
+                .transaction { $0.animation = nil }
+                if state == .charging || state == .fullyCharged || state == .pluggedIn {
+                    Image(systemName: state == .fullyCharged ? "checkmark" : state == .charging ? "bolt.fill" : "pause.fill")
                         .font(.system(size: compact ? 6.5 : compactBanner ? 8 : 10, weight: .bold))
                         .foregroundStyle(.primary)
                         .shadow(color: .black.opacity(0.6), radius: 1)
                         .contentTransition(.symbolEffect(.replace))
                         .transition(.scale(scale: 0.7).combined(with: .opacity))
+                        .animation(motion ? .easeInOut(duration: 0.25) : nil, value: state)
                 }
             }
-            .frame(width: compact ? 18 : compactBanner ? ChargingBannerLayout.iconBodyWidth : 36, height: compact ? 10 : compactBanner ? 13 : 18)
-            RoundedRectangle(cornerRadius: 1).fill(outline)
-                .frame(width: compact ? 1.5 : compactBanner ? ChargingBannerLayout.iconTerminalWidth : 2, height: compact || compactBanner ? 4 : 7)
+            .frame(width: compact ? 18 : compactBanner ? ChargingBannerLayout.iconBodyWidth : 36,
+                   height: compact ? 10 : compactBanner ? 13 : 18)
+            RoundedRectangle(cornerRadius: 1).fill(color)
+                .frame(width: compact ? 1.5 : compactBanner ? ChargingBannerLayout.iconTerminalWidth : 2,
+                       height: compact || compactBanner ? 4 : 7)
+                .transaction { $0.animation = nil }
         }
-        .animation(motion && prefs.animatedBatteryFill ? .easeInOut(duration: 0.65) : nil, value: info.fraction)
-        .animation(motion ? .easeInOut(duration: 0.25) : nil, value: info.state)
-        .phaseAnimator([false, true], trigger: appeared && info.state == .fullyCharged) { content, pulse in
-            content.scaleEffect(pulse && info.state == .fullyCharged && motion ? 1.06 : 1)
-        } animation: { _ in motion ? .easeInOut(duration: 0.3) : .linear(duration: 0) }
-        .onAppear { appeared = true }
-        .onDisappear { appeared = false }
-        .accessibilityLabel("\(info.reportedPercent.map { "\($0) percent, " } ?? "")\(info.status(playful: false))")
-        .transaction { if !motion { $0.disablesAnimations = true } }
     }
 }
 
-/// Geometry and color interpolate together; the energy stripe is clipped *inside* the actual fill.
-private struct BatteryFill: View, Animatable {
+/// The energy stripe is clipped inside the actual shared-tint fill.
+private struct BatteryFill: View {
     var fraction: Double
-    var dynamicColor: Bool
-    var colorPercent: Double
+    var tint: Color
     var energy: Bool
-    var animateColor: Bool
-    var baseColor: Color
     var cornerRadius: CGFloat
-    var animatableData: Double {
-        get { fraction }
-        set { fraction = newValue }
-    }
     var body: some View {
         GeometryReader { g in
             let fillWidth = g.size.width * min(1, max(0, fraction))
             RoundedRectangle(cornerRadius: cornerRadius)
-                .fill(dynamicColor ? BatteryPalette.color(colorPercent) : baseColor)
-                .animation(animateColor ? .easeInOut(duration: 0.6) : nil, value: colorPercent)
+                .fill(tint)
                 .frame(width: fillWidth, height: g.size.height)
                 .overlay {
                     if energy && fillWidth > 0 {
