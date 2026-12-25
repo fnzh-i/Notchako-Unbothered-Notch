@@ -366,6 +366,208 @@ import NotchWhoContract
         }
     }
 
+    @Test func settingsChargingPreviewUsesProductionBannerAndGraceWithoutRealMutation() async throws {
+        let p = preferences()
+        p.dynamicCharging = true
+        p.showTimeToFull = true
+        p.playfulChargingMessages = true
+        p.peekDuration = 1.0
+        p.keepBatteryWhileCharging = false
+        let m = NotchModel(prefs: p)
+        m.isSnapshot = true
+        let actual = info(43, false, false)
+        m.updateBattery(actual, plugChanged: false)
+        m.state = .expanded
+        m.page = .settings
+        m.settingsTab = .alerts
+        var geometryEvents = 0
+        m.chargingGeometryChanged = { geometryEvents += 1 }
+        #expect(m.previewChargingAnimation())
+        #expect(m.state == .collapsed && m.page == .home)
+        #expect(m.chargingPreviewBattery == nil)
+        #expect(m.battery == actual && m.batteryPeekTiming == nil)
+        // The actual Settings entry point gives the collapse its own time.
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(m.state == .peek && m.isChargingPreviewActive && m.chargingBannerVisible)
+        #expect(m.presentationBattery?.reportedPercent == 77)
+        #expect(m.presentationBattery?.chargingEstimateText(enabled: true) == "Calculating…")
+        #expect(m.size.height == m.notchSize.height + NotchModel.chargingBannerHeight)
+        let timing = try #require(m.chargingPreviewTiming)
+        #expect(timing.waitingForFirstEstimate)
+        #expect(m.battery == actual && m.batteryPeekTiming == nil)
+        let pending = try #require(ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120)
+            .background(Color(white: 0.22))).cgImage)
+        try await sleepUntil(timing.baseDeadline)
+        let granted = try #require(m.chargingPreviewTiming)
+        #expect(granted.deadline > timing.baseDeadline)
+        #expect(granted.deadline <= timing.baseDeadline + 1.5)
+        #expect(!granted.waitingForFirstEstimate)
+        #expect(m.presentationBattery?.chargingEstimateText(enabled: true) == "1h 17m until full")
+        let resolved = try #require(ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120)
+            .background(Color(white: 0.22))).cgImage)
+        #expect(pending.width == resolved.width && pending.height == resolved.height)
+        if let path = ProcessInfo.processInfo.environment["NOTCHAKO_BATTERY_SNAPSHOTS"] {
+            let folder = URL(fileURLWithPath: path)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for (name, image) in [("simulated-preview-pending", pending), ("simulated-preview-resolved", resolved)] {
+                let data = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                try data.write(to: folder.appendingPathComponent("\(name).png"))
+            }
+        }
+        try await sleepUntil(granted.deadline)
+        #expect(m.state == .collapsed && m.chargingPreviewBattery == nil)
+        #expect(m.chargingPreviewTiming == nil && m.batteryPeekTiming == nil)
+        #expect(m.battery == actual && m.presentationBattery == actual)
+        #expect(geometryEvents >= 3)
+        #expect(p.peekDuration == 1.0 && p.showTimeToFull)
+    }
+
+    @Test func previewNeverRetainsFixtureAndRespectsDisabledEstimate() async throws {
+        let p = preferences()
+        p.showTimeToFull = false
+        p.playfulChargingMessages = false
+        p.expandedCharging = false
+        p.peekDuration = 0.2
+        p.keepBatteryWhileCharging = true
+        let m = NotchModel(prefs: p)
+        let actual = info(46)
+        m.updateBattery(actual, plugChanged: false)
+        #expect(m.batteryPeekRetained && m.presentationBattery == actual)
+        #expect(m.previewChargingAnimation())
+        #expect(m.isChargingPreviewActive && !m.batteryPeekRetained)
+        #expect(!m.chargingBannerVisible)
+        #expect(m.chargingPreviewTiming?.waitingForFirstEstimate == false)
+        var latest = info(47)
+        latest.minutesToFull = 28
+        m.updateBattery(latest, plugChanged: false)
+        #expect(m.battery == latest && m.presentationBattery?.reportedPercent == 77)
+        #expect(m.chargingPreviewBattery?.minutesToFull == nil)
+        let timing = try #require(m.chargingPreviewTiming)
+        try await sleepUntil(timing.deadline)
+        #expect(m.chargingPreviewBattery == nil && m.chargingPreviewTiming == nil)
+        #expect(m.batteryPeekRetained && m.state == .peek)
+        #expect(m.presentationBattery == latest)
+        #expect(m.size.height == m.notchSize.height)
+        #expect(!p.showTimeToFull)
+        #expect(m.batteryPeekTiming == nil)
+    }
+
+    @Test func realAlertsPreemptPreviewAndKeepActualMilestoneAccounting() throws {
+        for scenario in ["plug", "full", "low", "milestone", "unavailable", "unplug"] {
+            let p = preferences()
+            p.chargingAlert = true
+            p.fullChargeAlert = true
+            p.lowBatteryAlert = true
+            p.chargingMilestones = true
+            p.peekDuration = 1
+            let m = NotchModel(prefs: p)
+            let initial = scenario == "plug" || scenario == "low" ? info(21, false, false) : info(74)
+            m.updateBattery(initial, plugChanged: false)
+            #expect(m.previewChargingAnimation())
+            #expect(m.chargingPreviewBattery?.reportedPercent == 77)
+            #expect(m.battery == initial && m.batteryPeekTiming == nil)
+            let next: BatteryInfo
+            switch scenario {
+            case "plug": next = info(21)
+            case "full": next = info(100, false, true, charged: true)
+            case "low": next = info(19, false, false)
+            case "milestone": next = info(75)
+            case "unavailable": next = BatteryInfo.decode(nil, lowPowerMode: false)
+            default: next = info(74, false, false)
+            }
+            m.updateBattery(next, plugChanged: scenario == "plug" || scenario == "unplug")
+            #expect(m.chargingPreviewBattery == nil && m.chargingPreviewTiming == nil, "Scenario \(scenario)")
+            #expect(m.battery == next && m.presentationBattery == next)
+            if scenario == "unavailable" || scenario == "unplug" {
+                #expect(m.state == .collapsed && m.batteryPeekTiming == nil)
+            } else {
+                #expect(m.state == .peek && m.batteryPeekTiming != nil)
+                #expect(!m.previewChargingAnimation()) // cannot overwrite a real timed alert
+            }
+            if scenario == "full" { #expect(m.peekKind == .fullyCharged) }
+            if scenario == "low" { #expect(m.peekKind == .lowBattery) }
+        }
+    }
+
+    @Test func rapidPreviewRetriggerInvalidatesOldActivationAndEstimateWork() async throws {
+        let p = preferences()
+        p.peekDuration = 1
+        p.showTimeToFull = true
+        let m = NotchModel(prefs: p)
+        let actual = info(48, false, false)
+        m.updateBattery(actual, plugChanged: false)
+        m.state = .expanded
+        m.page = .settings
+        #expect(m.previewChargingAnimation()) // delayed start
+        #expect(m.previewChargingAnimation()) // immediate next preview, replaces pending work
+        let first = try #require(m.chargingPreviewTiming)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(m.chargingPreviewTiming?.baseDeadline == first.baseDeadline)
+        #expect(m.chargingPreviewBattery?.reportedPercent == 77)
+        #expect(m.previewChargingAnimation()) // cancels first active ETA and finish
+        let second = try #require(m.chargingPreviewTiming)
+        #expect(second.baseDeadline > first.baseDeadline)
+        // Even when the old resolution would execute, the new fixture is
+        // still pending because its generation starts later.
+        try await sleepUntil(first.baseDeadline, extra: 0.01)
+        #expect(m.chargingPreviewTiming?.baseDeadline == second.baseDeadline)
+        #expect(m.chargingPreviewBattery?.minutesToFull == nil)
+        m.displaySleeping = true
+        #expect(m.chargingPreviewBattery == nil && m.chargingPreviewTiming == nil)
+        #expect(m.battery == actual && m.presentationBattery == actual)
+        #expect(!m.previewChargingAnimation())
+        m.displaySleeping = false
+        try await sleepUntil(second.deadline)
+        #expect(m.state == .collapsed && m.chargingPreviewBattery == nil)
+    }
+
+    @Test func previewHoverSleepAndPreferenceWithdrawalNeverLeakFixture() async throws {
+        let p = preferences()
+        p.showTimeToFull = true
+        p.peekDuration = 0.35
+        p.openDelay = 0
+        p.hapticsEnabled = false
+        p.soundsEnabled = false
+        let m = NotchModel(prefs: p)
+        let actual = info(55, false, false)
+        m.updateBattery(actual, plugChanged: false)
+        #expect(m.previewChargingAnimation())
+        m.hoverBegan()
+        #expect(m.state == .expanded && m.chargingPreviewBattery == nil)
+        #expect(m.presentationBattery == actual && m.chargingPreviewTiming == nil)
+        m.page = .settings
+        #expect(m.previewChargingAnimation()) // delayed from settings
+        m.displaySleeping = true
+        m.displaySleeping = false
+        try await Task.sleep(for: .milliseconds(430))
+        #expect(m.chargingPreviewBattery == nil && m.chargingPreviewTiming == nil)
+        #expect(m.state == .collapsed)
+        #expect(m.previewChargingAnimation())
+        p.showTimeToFull = false
+        m.chargingPreferencesChanged()
+        let timing = try #require(m.chargingPreviewTiming)
+        #expect(!timing.waitingForFirstEstimate)
+        try await sleepUntil(timing.deadline)
+        #expect(m.chargingPreviewBattery == nil && m.presentationBattery == actual)
+        #expect(m.batteryPeekTiming == nil)
+    }
+
+    #if NOTCHWHO_EXTENSION
+    @Test func notchWhoPreemptsAndDeniesPreview() throws {
+        let p = preferences()
+        let m = NotchModel(prefs: p, extensions: makeTestHost().0)
+        m.updateBattery(info(49, false, false), plugChanged: false)
+        #expect(m.previewChargingAnimation())
+        m.notchWhoPhaseChanged(.searching)
+        #expect(m.chargingPreviewBattery == nil && m.chargingPreviewTiming == nil)
+        #expect(m.peekKind == .notchWho(.searching))
+        #expect(!m.previewChargingAnimation())
+        m.notchWhoPhaseChanged(.idle)
+        #expect(m.state == .collapsed)
+        #expect(m.presentationBattery?.reportedPercent == 49)
+    }
+    #endif
+
     @Test func estimateCrossfadeIsFastScopedAndRespectsVisibilityAndReducedMotion() {
         let duration = ChargingPresentation.estimateTransitionDuration
         #expect((0.18...0.22).contains(duration))

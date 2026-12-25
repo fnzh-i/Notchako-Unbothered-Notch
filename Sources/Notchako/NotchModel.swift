@@ -174,12 +174,17 @@ final class NotchModel {
     var peekKind: PeekKind = .charging
     var notchSize = CGSize(width: 185, height: 32)
     var battery: BatteryInfo?
+    /// The explicit Settings demo affects only the timed peek presentation.
+    /// The real battery model and all notification bookkeeping remain separate.
+    private(set) var chargingPreviewBattery: BatteryInfo?
+    var presentationBattery: BatteryInfo? { chargingPreviewBattery ?? battery }
+    var isChargingPreviewActive: Bool { chargingPreviewBattery != nil }
     /// Only a compact side-wing indication survives the transient alert deadline.
     private(set) var batteryPeekRetained = false
     var chargingBannerVisible: Bool {
-        state == .peek && batteryOwnsPeek && !batteryPeekRetained && prefs.dynamicCharging && battery != nil
+        state == .peek && batteryOwnsPeek && !batteryPeekRetained && prefs.dynamicCharging && presentationBattery != nil
             && (prefs.expandedCharging || prefs.playfulChargingMessages
-                || battery?.chargingEstimateText(enabled: prefs.showTimeToFull) != nil)
+                || presentationBattery?.chargingEstimateText(enabled: prefs.showTimeToFull) != nil)
     }
     static let chargingBannerHeight: CGFloat = 28
     static let chargingWingWidth: CGFloat = 100
@@ -187,7 +192,9 @@ final class NotchModel {
     private var canRetainBattery: Bool {
         prefs.dynamicCharging && prefs.keepBatteryWhileCharging && battery?.state == .charging
     }
-    var displaySleeping = false
+    var displaySleeping = false {
+        didSet { if displaySleeping && !oldValue { cancelChargingPreview() } }
+    }
     @ObservationIgnored private var milestones = ChargingMilestones()
     @ObservationIgnored private var completionDelivered = false
     @ObservationIgnored private var deferredBatteryPeek: (PeekKind, Date)?
@@ -206,6 +213,12 @@ final class NotchModel {
     @ObservationIgnored private var openWork: DispatchWorkItem?
     @ObservationIgnored private var collapseWork: DispatchWorkItem?
     @ObservationIgnored private var peekWork: DispatchWorkItem?
+    // Explicitly separate preview work from the real battery timer.
+    @ObservationIgnored private var chargingPreviewGeneration: UUID?
+    @ObservationIgnored private(set) var chargingPreviewTiming: BatteryPeekTiming?
+    @ObservationIgnored private var chargingPreviewStartWork: DispatchWorkItem?
+    @ObservationIgnored private var chargingPreviewEstimateWork: DispatchWorkItem?
+    @ObservationIgnored private var chargingPreviewFinishWork: DispatchWorkItem?
 
     #if EXTENSION_HOST
     init(prefs: Preferences, shelf: ShelfStore? = nil, layouts: LayoutStore? = nil, extensions: ExtensionHost? = nil) {
@@ -283,8 +296,8 @@ final class NotchModel {
                 // Reserve the same width while IOKit is calculating and after
                 // a real estimate arrives. Only preference/state changes alter
                 // the target geometry, not the estimate or the normal timer.
-                let etaWidth: CGFloat = battery?.chargingEstimateText(enabled: prefs.showTimeToFull) != nil ? 100 : 0
-                let powerWidth: CGFloat = prefs.expandedCharging && battery?.lowPowerMode == true ? 100 : 0
+                let etaWidth: CGFloat = presentationBattery?.chargingEstimateText(enabled: prefs.showTimeToFull) != nil ? 100 : 0
+                let powerWidth: CGFloat = prefs.expandedCharging && presentationBattery?.lowPowerMode == true ? 100 : 0
                 let detailWidth = etaWidth + powerWidth
                 return CGSize(width: min(Self.maxWidth, max(notchSize.width + 120, 320 + detailWidth)),
                               height: notchSize.height + Self.chargingBannerHeight)
@@ -431,6 +444,11 @@ final class NotchModel {
 
     func hoverBegan() {
         isHovering = true
+        if chargingPreviewGeneration != nil {
+            cancelChargingPreview()
+            // The smaller actual notch may no longer contain the pointer.
+            guard isHovering else { return }
+        }
         Sounds.warmUp()
         collapseWork?.cancel(); collapseWork = nil
         guard state != .expanded, openWork == nil else { return }
@@ -469,6 +487,7 @@ final class NotchModel {
     }
 
     private func expand() {
+        cancelChargingPreview()
         Sounds.play(.hover)
         if prefs.hapticsEnabled {
             NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
@@ -514,6 +533,7 @@ final class NotchModel {
     }
 
     func show(_ page: ExpandedPage) {
+        cancelChargingPreview()
         morph(openAnimation) {
             self.page = page
             if page != .home {
@@ -579,6 +599,7 @@ final class NotchModel {
     private var isPeeking: Bool {
         (peekUntil ?? .distantPast) > Date()
             || (batteryPeekTiming.map { DispatchTime.now() < $0.deadline } ?? false)
+            || (chargingPreviewTiming.map { DispatchTime.now() < $0.deadline } ?? false)
             || (batteryPeekRetained && canRetainBattery)
     }
 
@@ -586,6 +607,9 @@ final class NotchModel {
         let previous = battery
         guard previous != info else { return }
         battery = info
+        if info.availability != .available || plugChanged {
+            cancelChargingPreview()
+        }
         let milestone = milestones.update(previous: previous, current: info)
         if info.availability == .available && !info.isPluggedIn { completionDelivered = false }
         if info.availability != .available {
@@ -595,7 +619,7 @@ final class NotchModel {
         }
         guard let previous, previous.availability == .available, info.availability == .available else {
             if info.state == .fullyCharged { completionDelivered = true }
-            if canRetainBattery { presentRetainedBattery() }
+            if canRetainBattery && chargingPreviewGeneration == nil { presentRetainedBattery() }
             return
         }
         if !info.isPluggedIn && previous.isPluggedIn {
@@ -618,6 +642,9 @@ final class NotchModel {
         } else if milestone != nil && prefs.dynamicCharging && prefs.chargingMilestones {
             showPeek(.charging)
         } else {
+            // Real readings still update facts and dedupe above, but routine
+            // percentage/ETA changes cannot drive or extend a simulated alert.
+            guard chargingPreviewGeneration == nil else { return }
             // Estimate-only readings do not generate another alert; at most
             // they earn the first-entry read window on the currently timed one.
             if info.state != .charging || !prefs.dynamicCharging || !prefs.showTimeToFull {
@@ -733,6 +760,10 @@ final class NotchModel {
 
     func chargingPreferencesChanged() {
         guard batteryOwnsPeek else { return }
+        if chargingPreviewGeneration != nil {
+            if !prefs.dynamicCharging || !prefs.showTimeToFull { withdrawChargingPreviewEstimate() }
+            return
+        }
         if !prefs.dynamicCharging || !prefs.showTimeToFull {
             withdrawEstimateReadWindow()
         }
@@ -743,6 +774,160 @@ final class NotchModel {
         }
         // Preference changes cannot earn an extension. Removing ETA support
         // withdraws any extra window without disturbing the original alert.
+    }
+
+    // MARK: Explicit charging animation preview
+
+    private var canStartChargingPreview: Bool {
+        guard !displaySleeping, batteryPeekTiming == nil,
+              !draggingOut, state != .expanded || page == .settings else { return false }
+        #if NOTCHWHO_EXTENSION
+        // A phase can be active but hidden while Settings is open.
+        guard !notchWhoIsShowing, extensions.notchWho.phase == .idle else { return false }
+        #endif
+        return true
+    }
+
+    /// Owner-triggered from Settings → Alerts. No simulated values ever enter
+    /// the monitor, actual battery, milestones, notification records or prefs.
+    @discardableResult
+    func previewChargingAnimation() -> Bool {
+        guard canStartChargingPreview else { return false }
+        cancelChargingPreview()
+        let wasExpanded = state == .expanded
+        openWork?.cancel()
+        openWork = nil
+        collapseWork?.cancel()
+        collapseWork = nil
+        if wasExpanded {
+            collapseNow()
+            chargingGeometryChanged?()
+        }
+        guard canStartChargingPreview else { return false }
+        let generation = UUID()
+        chargingPreviewGeneration = generation
+        if wasExpanded {
+            // Give the settings contraction time to clear the pointer before
+            // presenting the real, centered notch row.
+            let work = DispatchWorkItem { [weak self] in self?.startChargingPreview(generation) }
+            chargingPreviewStartWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+        } else {
+            startChargingPreview(generation)
+        }
+        return true
+    }
+
+    private var configuredBatteryPeekSeconds: TimeInterval {
+        prefs.peekDuration.isFinite ? min(10, max(0.1, prefs.peekDuration)) : Preferences.Defaults.peekDuration
+    }
+
+    private func makeBatteryPeekTiming(kind: PeekKind, info: BatteryInfo?, start: DispatchTime,
+                                       duration: TimeInterval) -> BatteryPeekTiming {
+        BatteryPeekTiming(start: start, duration: duration,
+                          waitingForFirstEstimate: kind == .charging && state != .expanded
+                              && info?.state == .charging && info?.timeToFull == nil
+                              && prefs.dynamicCharging && prefs.showTimeToFull)
+    }
+
+    private func startChargingPreview(_ generation: UUID) {
+        guard chargingPreviewGeneration == generation else { return }
+        chargingPreviewStartWork = nil
+        guard canStartChargingPreview, state != .expanded else {
+            cancelChargingPreview()
+            return
+        }
+        let fixture = BatteryInfo(percent: 77, isCharging: true, isPluggedIn: true)
+        let start = DispatchTime.now()
+        let duration = configuredBatteryPeekSeconds
+        let timing = makeBatteryPeekTiming(kind: .charging, info: fixture, start: start, duration: duration)
+        scheduleChargingPreviewFinish(timing, generation: generation)
+        if timing.waitingForFirstEstimate {
+            // Same grace policy as the actual alert, with one explicit late
+            // fixture resolution; no power I/O or polling.
+            let work = DispatchWorkItem { [weak self] in self?.resolveChargingPreviewEstimate(generation) }
+            chargingPreviewEstimateWork = work
+            DispatchQueue.main.asyncAfter(deadline: start + duration * 0.8, execute: work)
+        }
+        animateCharging {
+            chargingPreviewBattery = fixture
+            peekKind = .charging
+            batteryPeekRetained = false
+            state = .peek
+        }
+    }
+
+    private func scheduleChargingPreviewFinish(_ timing: BatteryPeekTiming, generation: UUID) {
+        chargingPreviewFinishWork?.cancel()
+        chargingPreviewTiming = timing
+        let deadline = timing.deadline
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.chargingPreviewGeneration == generation,
+                  self.chargingPreviewTiming?.deadline == deadline else { return }
+            self.cancelChargingPreview()
+        }
+        chargingPreviewFinishWork = work
+        DispatchQueue.main.asyncAfter(deadline: deadline, execute: work)
+    }
+
+    private func resolveChargingPreviewEstimate(_ generation: UUID) {
+        guard chargingPreviewGeneration == generation else { return }
+        chargingPreviewEstimateWork = nil
+        guard var fixture = chargingPreviewBattery, var timing = chargingPreviewTiming,
+              DispatchTime.now() < timing.deadline, state == .peek, !displaySleeping else {
+            cancelChargingPreview()
+            return
+        }
+        guard prefs.dynamicCharging && prefs.showTimeToFull else { return }
+        fixture.minutesToFull = 77
+        chargingPreviewBattery = fixture
+        let oldDeadline = timing.deadline
+        timing.estimateResolved(at: .now(), eligible: chargingBannerVisible && peekKind == .charging)
+        if timing.deadline != oldDeadline {
+            scheduleChargingPreviewFinish(timing, generation: generation)
+        } else {
+            chargingPreviewTiming = timing
+        }
+    }
+
+    private func withdrawChargingPreviewEstimate() {
+        chargingPreviewEstimateWork?.cancel()
+        chargingPreviewEstimateWork = nil
+        guard let generation = chargingPreviewGeneration, var timing = chargingPreviewTiming else { return }
+        let oldDeadline = timing.deadline
+        timing.withdrawEstimateWindow()
+        if timing.deadline != oldDeadline {
+            if timing.deadline <= .now() { cancelChargingPreview() }
+            else { scheduleChargingPreviewFinish(timing, generation: generation) }
+        } else {
+            chargingPreviewTiming = timing
+        }
+    }
+
+    private func cancelChargingPreview(restoreActual: Bool = true) {
+        guard chargingPreviewGeneration != nil || chargingPreviewBattery != nil else { return }
+        chargingPreviewGeneration = nil
+        chargingPreviewTiming = nil
+        chargingPreviewStartWork?.cancel()
+        chargingPreviewEstimateWork?.cancel()
+        chargingPreviewFinishWork?.cancel()
+        chargingPreviewStartWork = nil
+        chargingPreviewEstimateWork = nil
+        chargingPreviewFinishWork = nil
+        if restoreActual && batteryOwnsPeek && batteryPeekTiming == nil {
+            // Return to the current real battery's normal retention (or idle
+            // music), not whatever was true when the preview started.
+            animateCharging {
+                chargingPreviewBattery = nil
+                batteryPeekRetained = canRetainBattery
+                if state != .expanded {
+                    peekKind = .charging
+                    state = canRetainBattery ? .peek : .collapsed
+                }
+            }
+        } else {
+            chargingPreviewBattery = nil
+        }
     }
 
     // MARK: Music
@@ -807,11 +992,8 @@ final class NotchModel {
             }
         }
         #endif
-        let seconds = prefs.peekDuration.isFinite ? min(10, max(0.1, prefs.peekDuration)) : Preferences.Defaults.peekDuration
-        let timing = BatteryPeekTiming(start: .now(), duration: seconds,
-                                        waitingForFirstEstimate: kind == .charging && state != .expanded
-                                            && battery?.state == .charging && battery?.timeToFull == nil
-                                            && prefs.dynamicCharging && prefs.showTimeToFull)
+        cancelChargingPreview(restoreActual: false)
+        let timing = makeBatteryPeekTiming(kind: kind, info: battery, start: .now(), duration: configuredBatteryPeekSeconds)
         peekUntil = nil
         scheduleBatteryPeek(timing)
         animateCharging {
@@ -863,6 +1045,7 @@ extension NotchModel {
         notchWhoHold = nil
         // The notch Settings page is open: the pane shows status instead.
         guard page != .settings else { return }
+        cancelChargingPreview(restoreActual: false)
         let width = notchWhoIsShowing ? max(notchWhoPeekWidth, notchWhoWidth(for: phase)) : notchWhoWidth(for: phase)
         cancelBatteryPeekTimer()
         // Active phases hold the peek (also across hover/expand); results time out.

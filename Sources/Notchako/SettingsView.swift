@@ -281,6 +281,7 @@ private struct AlertsPane: View {
     @State private var previewVisible = false
     @State private var previewPercent = 45.0
     @State private var previewState = BatteryInfo.State.charging
+    @State private var previewBlocked = false
 
     private var previewInfo: BatteryInfo {
         BatteryInfo(percent: Int(previewPercent), isCharging: previewState == .charging,
@@ -299,6 +300,19 @@ private struct AlertsPane: View {
                 Row("Warn at") { LiquidStepper(value: $prefs.lowBatteryThreshold, range: 5...50, step: 5, suffix: "%") }
                 Row("Charging Presentation Duration", detail: seconds(prefs.peekDuration, decimals: 1)) {
                     LiquidSlider(value: $prefs.peekDuration, range: 1...10)
+                }
+                PillButton("Preview Charging Animation", symbol: "bolt.circle") {
+                    previewBlocked = !model.previewChargingAnimation()
+                }
+                Text("Simulated; no changes to Mac battery or power settings.")
+                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                if !prefs.dynamicCharging || !prefs.showTimeToFull {
+                    Text("Enable Dynamic Charging and Estimated Time Until Full to preview the ETA transition.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                }
+                if previewBlocked {
+                    Text("A live alert is showing. Try again when it finishes.")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
                 }
             }
             Card {

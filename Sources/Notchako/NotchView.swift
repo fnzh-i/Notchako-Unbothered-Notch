@@ -92,20 +92,22 @@ struct NotchView: View {
                 NotchWhoPeek(phase: phase, notchHeight: model.notchSize.height)
                     .transition(.notchContent)
             } else {
-                PeekView(kind: model.peekKind, battery: model.battery,
+                PeekView(kind: model.peekKind, battery: model.presentationBattery,
                          notchWidth: model.notchSize.width, totalWidth: model.size.width,
                          prefs: model.prefs, visible: !model.displaySleeping && !model.isSnapshot,
                          hardwareHeight: model.notchSize.height, showBanner: model.chargingBannerVisible,
                          retained: model.batteryPeekRetained)
+                    .accessibilityHint(model.isChargingPreviewActive ? "Simulated charging preview" : "")
                     .frame(height: model.size.height)
                     .transition(.notchContent)
             }
             #else
-            PeekView(kind: model.peekKind, battery: model.battery,
+            PeekView(kind: model.peekKind, battery: model.presentationBattery,
                      notchWidth: model.notchSize.width, totalWidth: model.size.width,
                          prefs: model.prefs, visible: !model.displaySleeping && !model.isSnapshot,
                          hardwareHeight: model.notchSize.height, showBanner: model.chargingBannerVisible,
                          retained: model.batteryPeekRetained)
+                .accessibilityHint(model.isChargingPreviewActive ? "Simulated charging preview" : "")
                 .frame(height: model.size.height)
                 .transition(.notchContent)
             #endif
