@@ -366,6 +366,27 @@ import NotchWhoContract
         }
     }
 
+    @Test func estimateCrossfadeIsFastScopedAndRespectsVisibilityAndReducedMotion() {
+        let duration = ChargingPresentation.estimateTransitionDuration
+        #expect((0.18...0.22).contains(duration))
+        for label in ["Calculating…", "1h 17m until full", "1h 16m until full"] {
+            #expect(ChargingPresentation.shouldAnimateEstimate(compactBanner: true, visible: true,
+                    reduceMotion: false, dynamicCharging: true, lowPowerMode: false, estimate: label))
+            #expect(!ChargingPresentation.shouldAnimateEstimate(compactBanner: true, visible: false,
+                    reduceMotion: false, dynamicCharging: true, lowPowerMode: false, estimate: label))
+            #expect(!ChargingPresentation.shouldAnimateEstimate(compactBanner: true, visible: true,
+                    reduceMotion: true, dynamicCharging: true, lowPowerMode: false, estimate: label))
+            #expect(!ChargingPresentation.shouldAnimateEstimate(compactBanner: true, visible: true,
+                    reduceMotion: false, dynamicCharging: false, lowPowerMode: false, estimate: label))
+            #expect(!ChargingPresentation.shouldAnimateEstimate(compactBanner: true, visible: true,
+                    reduceMotion: false, dynamicCharging: true, lowPowerMode: true, estimate: label))
+            #expect(!ChargingPresentation.shouldAnimateEstimate(compactBanner: false, visible: true,
+                    reduceMotion: false, dynamicCharging: true, lowPowerMode: false, estimate: label))
+        }
+        #expect(!ChargingPresentation.shouldAnimateEstimate(compactBanner: true, visible: true,
+                reduceMotion: false, dynamicCharging: true, lowPowerMode: false, estimate: nil))
+    }
+
     @Test func seventySevenPercentEtaBannerCentersVisibleGroupAndKeepsWidth() throws {
         let p = preferences()
         p.playfulChargingMessages = true
@@ -377,7 +398,7 @@ import NotchWhoContract
             m.state = .peek
             let expectedWidth = max(420, notch.width + 120)
             for (name, minutes, enabled) in [("pending", nil, true), ("actual", 77, true),
-                                            ("long", 599, true), ("extreme", Int.max, true), ("off", 77, false)] as [(String, Int?, Bool)] {
+                                            ("minute-tick", 76, true), ("long", 599, true), ("extreme", Int.max, true), ("off", 77, false)] as [(String, Int?, Bool)] {
                 var value = info(77)
                 value.minutesToFull = minutes
                 m.battery = value

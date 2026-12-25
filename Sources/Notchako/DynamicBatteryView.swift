@@ -154,6 +154,23 @@ struct ChargingPresentation: View {
     var expanded = false
     var visible = true
     var compactBanner = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let estimateTransitionDuration: TimeInterval = 0.20
+    static func shouldAnimateEstimate(compactBanner: Bool, visible: Bool, reduceMotion: Bool,
+                                      dynamicCharging: Bool, lowPowerMode: Bool, estimate: String?) -> Bool {
+        compactBanner && visible && !reduceMotion && dynamicCharging && !lowPowerMode && estimate != nil
+    }
+
+    private var estimate: String? {
+        info.chargingEstimateText(enabled: prefs.showTimeToFull)
+    }
+
+    private var estimateMotion: Bool {
+        Self.shouldAnimateEstimate(compactBanner: compactBanner, visible: visible, reduceMotion: reduceMotion,
+                                   dynamicCharging: prefs.dynamicCharging, lowPowerMode: info.lowPowerMode,
+                                   estimate: estimate)
+    }
 
     var body: some View {
         HStack(spacing: compactBanner ? 8 : 12) {
@@ -169,7 +186,7 @@ struct ChargingPresentation: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(1)
                 }
-                if let time = info.chargingEstimateText(enabled: prefs.showTimeToFull) {
+                if let time = estimate {
                     Text("·")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.white.opacity(0.45))
@@ -178,6 +195,9 @@ struct ChargingPresentation: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.72))
                         .fixedSize(horizontal: true, vertical: false)
+                        // No staging or cache: SwiftUI immediately receives the
+                        // latest estimate and briefly fades the old pixels out.
+                        .contentTransition(estimateMotion ? .opacity : .identity)
                 }
                 if expanded && info.lowPowerMode {
                     Text("·")
@@ -204,6 +224,11 @@ struct ChargingPresentation: View {
         // Resolve the row at its intrinsic width so the enclosing banner
         // centers the complete group rather than distributing empty slots.
         .fixedSize(horizontal: compactBanner, vertical: false)
+        // Hold the local presentation's center while its intrinsic row width
+        // changes. This transaction animates only the ETA row, not the notch
+        // shell, hover, alert deadline, or other activity.
+        .frame(maxWidth: compactBanner ? .infinity : nil, alignment: .center)
+        .animation(estimateMotion ? .easeInOut(duration: Self.estimateTransitionDuration) : nil, value: estimate)
         .accessibilityElement(children: .combine)
     }
 }
