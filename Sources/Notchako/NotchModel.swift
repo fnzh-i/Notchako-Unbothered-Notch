@@ -181,10 +181,18 @@ final class NotchModel {
     var isChargingPreviewActive: Bool { chargingPreviewBattery != nil }
     /// Only a compact side-wing indication survives the transient alert deadline.
     private(set) var batteryPeekRetained = false
+    private func chargingLayout(for info: BatteryInfo?) -> ChargingBannerLayout? {
+        guard let info, prefs.dynamicCharging else { return nil }
+        let layout = ChargingBannerLayout(info: info, prefs: prefs, expanded: prefs.expandedCharging)
+        return layout.hasDetails ? layout : nil
+    }
+
     var chargingBannerVisible: Bool {
-        state == .peek && batteryOwnsPeek && !batteryPeekRetained && prefs.dynamicCharging && presentationBattery != nil
-            && (prefs.expandedCharging || prefs.playfulChargingMessages
-                || presentationBattery?.chargingEstimateText(enabled: prefs.showTimeToFull) != nil)
+        state == .peek && batteryOwnsPeek && !batteryPeekRetained && chargingLayout(for: presentationBattery) != nil
+    }
+
+    private func chargingShellWidth(_ layout: ChargingBannerLayout) -> CGFloat {
+        layout.shellWidth(hardwareWidth: notchSize.width, edgeInset: Self.edgeInset, maximumWidth: Self.maxWidth)
     }
     static let chargingBannerHeight: CGFloat = 28
     static let chargingWingWidth: CGFloat = 100
@@ -290,16 +298,10 @@ final class NotchModel {
                 return CGSize(width: width, height: notchSize.height + NotchWhoActivityView.contentHeight)
             }
             #endif
-            if chargingBannerVisible {
-                // One readable row below the hardware cutout; optional details use
-                // horizontal space, never a deeper panel.
-                // Reserve the same width while IOKit is calculating and after
-                // a real estimate arrives. Only preference/state changes alter
-                // the target geometry, not the estimate or the normal timer.
-                let etaWidth: CGFloat = presentationBattery?.chargingEstimateText(enabled: prefs.showTimeToFull) != nil ? 100 : 0
-                let powerWidth: CGFloat = prefs.expandedCharging && presentationBattery?.lowPowerMode == true ? 100 : 0
-                let detailWidth = etaWidth + powerWidth
-                return CGSize(width: min(Self.maxWidth, max(notchSize.width + 120, 320 + detailWidth)),
+            if chargingBannerVisible, let layout = chargingLayout(for: presentationBattery) {
+                // Fit the existing single row; no empty reserve for a longer
+                // estimate. The physical hardware minimum and height stay intact.
+                return CGSize(width: chargingShellWidth(layout),
                               height: notchSize.height + Self.chargingBannerHeight)
             }
             return CGSize(width: min(Self.maxWidth, notchSize.width + (batteryPeekRetained ? Self.chargingWingWidth : 160)),
@@ -603,10 +605,44 @@ final class NotchModel {
             || (batteryPeekRetained && canRetainBattery)
     }
 
+    /// Resize an already visible banner with the same short transaction as
+    /// the ETA row. Starting/replacing/folding alerts keep their own animation.
+    /// The caller reconciles the pointer after its timer/notification work to
+    /// avoid resurrecting a replaced preview through a synchronous callback.
+    @discardableResult
+    private func updatePresentedBattery(_ info: BatteryInfo, simulated: Bool) -> Bool {
+        let currentlyPresenting = state == .peek && batteryOwnsPeek && !batteryPeekRetained
+            && isChargingPreviewActive == simulated && info.availability == .available
+        let target: CGSize? = currentlyPresenting ? {
+            if let layout = chargingLayout(for: info) {
+                return CGSize(width: chargingShellWidth(layout), height: notchSize.height + Self.chargingBannerHeight)
+            }
+            // If an ETA-only row loses its estimate eligibility (e.g. pause),
+            // it still returns to the selected side-wing presentation.
+            return CGSize(width: min(Self.maxWidth, notchSize.width + 160), height: notchSize.height)
+        }() : nil
+        let changesWidth = target.map { $0 != size } ?? false
+        let assign = {
+            if simulated { self.chargingPreviewBattery = info }
+            else { self.battery = info }
+        }
+        if changesWidth {
+            let reduceMotion = isSnapshot || displaySleeping || info.lowPowerMode
+                || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: ChargingPresentation.estimateTransitionDuration)) {
+                assign()
+            }
+        } else {
+            assign()
+        }
+        return changesWidth
+    }
+
     func updateBattery(_ info: BatteryInfo, plugChanged: Bool) {
         let previous = battery
         guard previous != info else { return }
-        battery = info
+        let resizedPresentation = updatePresentedBattery(info, simulated: false)
+        defer { if resizedPresentation { chargingGeometryChanged?() } }
         if info.availability != .available || plugChanged {
             cancelChargingPreview()
         }
@@ -880,7 +916,7 @@ final class NotchModel {
         }
         guard prefs.dynamicCharging && prefs.showTimeToFull else { return }
         fixture.minutesToFull = 77
-        chargingPreviewBattery = fixture
+        let resizedPresentation = updatePresentedBattery(fixture, simulated: true)
         let oldDeadline = timing.deadline
         timing.estimateResolved(at: .now(), eligible: chargingBannerVisible && peekKind == .charging)
         if timing.deadline != oldDeadline {
@@ -888,6 +924,7 @@ final class NotchModel {
         } else {
             chargingPreviewTiming = timing
         }
+        if resizedPresentation { chargingGeometryChanged?() }
     }
 
     private func withdrawChargingPreviewEstimate() {

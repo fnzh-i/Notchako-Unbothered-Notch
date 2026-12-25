@@ -129,7 +129,7 @@ import NotchWhoContract
         try await Task.sleep(for: .nanoseconds(Int64(max(remaining, 80_000_000))))
     }
 
-    @Test func independentEstimatePreferenceReservesWidthAndGivesOneReadableWindow() async throws {
+    @Test func independentEstimatePreferenceFitsWidthAndGivesOneReadableWindow() async throws {
         for retained in [false, true] {
             let p = preferences()
             p.showTimeToFull = true
@@ -154,7 +154,8 @@ import NotchWhoContract
             let arrival = DispatchTime.now()
             monitor.accept(resolved)
             #expect(m.battery?.chargingEstimateText(enabled: true) == "1h 17m until full")
-            #expect(m.size == originalSize)
+            #expect(m.size.height == originalSize.height)
+            #expect(m.size.width >= originalSize.width)
             let granted = try #require(m.batteryPeekTiming)
             #expect(granted.deadline >= arrival + 1.5)
             #expect(granted.deadline <= originalTiming.baseDeadline + 1.5)
@@ -392,6 +393,7 @@ import NotchWhoContract
         #expect(m.presentationBattery?.reportedPercent == 77)
         #expect(m.presentationBattery?.chargingEstimateText(enabled: true) == "Calculating…")
         #expect(m.size.height == m.notchSize.height + NotchModel.chargingBannerHeight)
+        let pendingWidth = m.size.width
         let timing = try #require(m.chargingPreviewTiming)
         #expect(timing.waitingForFirstEstimate)
         #expect(m.battery == actual && m.batteryPeekTiming == nil)
@@ -403,6 +405,11 @@ import NotchWhoContract
         #expect(granted.deadline <= timing.baseDeadline + 1.5)
         #expect(!granted.waitingForFirstEstimate)
         #expect(m.presentationBattery?.chargingEstimateText(enabled: true) == "1h 17m until full")
+        #expect(m.size.width > pendingWidth && m.size.width < 340)
+        let simulated = try #require(m.chargingPreviewBattery)
+        let layout = ChargingBannerLayout(info: simulated, prefs: p, expanded: p.expandedCharging)
+        #expect(m.size.width == layout.shellWidth(hardwareWidth: m.notchSize.width,
+                  edgeInset: NotchModel.edgeInset, maximumWidth: NotchModel.maxWidth))
         let resolved = try #require(ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120)
             .background(Color(white: 0.22))).cgImage)
         #expect(pending.width == resolved.width && pending.height == resolved.height)
@@ -589,7 +596,7 @@ import NotchWhoContract
                 reduceMotion: false, dynamicCharging: true, lowPowerMode: false, estimate: nil))
     }
 
-    @Test func seventySevenPercentEtaBannerCentersVisibleGroupAndKeepsWidth() throws {
+    @Test func chargingEtaBannerFitsVisibleGroupAndCentersWithOriginalInset() throws {
         let p = preferences()
         p.playfulChargingMessages = true
         p.expandedCharging = false
@@ -598,15 +605,25 @@ import NotchWhoContract
         for notch in [CGSize(width: 175, height: 30), CGSize(width: 200, height: 34)] {
             m.notchSize = notch
             m.state = .peek
-            let expectedWidth = max(420, notch.width + 120)
-            for (name, minutes, enabled) in [("pending", nil, true), ("actual", 77, true),
-                                            ("minute-tick", 76, true), ("long", 599, true), ("extreme", Int.max, true), ("off", 77, false)] as [(String, Int?, Bool)] {
-                var value = info(77)
+            for (name, percent, minutes, enabled, power) in [
+                ("pending", 77, nil, true, false), ("actual", 77, 77, true, false),
+                ("minute-tick", 77, 76, true, false), ("long", 77, 599, true, false),
+                ("extreme", 77, Int.max, true, false), ("off", 77, 77, false, false),
+                ("power-100", 100, 125, true, true), ("extreme-power-100", 100, Int.max, true, true)
+            ] as [(String, Int, Int?, Bool, Bool)] {
+                var value = info(percent)
                 value.minutesToFull = minutes
+                value.lowPowerMode = power
                 m.battery = value
                 p.showTimeToFull = enabled
+                p.expandedCharging = power
+                let layout = ChargingBannerLayout(info: value, prefs: p, expanded: power)
+                let expectedWidth = layout.shellWidth(hardwareWidth: notch.width,
+                    edgeInset: NotchModel.edgeInset, maximumWidth: NotchModel.maxWidth)
                 #expect(m.chargingBannerVisible)
-                #expect(m.size.width == (enabled ? expectedWidth : max(320, notch.width + 120)))
+                #expect(m.size.width == expectedWidth)
+                #expect(m.size.width >= notch.width && m.size.width <= NotchModel.maxWidth)
+                if name == "actual" { #expect(m.size.width < 340) } // previously fixed at 420
                 #expect(m.size.height == notch.height + NotchModel.chargingBannerHeight)
                 let renderer = ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120)
                     .background(Color(white: 0.22)))
@@ -633,8 +650,17 @@ import NotchWhoContract
                 // group (including both battery and ETA), not a logical frame.
                 #expect(abs(Double(first + last + 1) / 2 - Double(bitmap.pixelsWide) / 2) <= 4,
                         "Banner \(name) margins differ: \(first) / \(bitmap.pixelsWide - last - 1)")
-                #expect(first > Int((760 - m.size.width) / 2 + 12))
-                #expect(last < Int((760 + m.size.width) / 2 - 12))
+                let leftMargin = Double(first) - (760 - m.size.width) / 2
+                let rightMargin = (760 + m.size.width) / 2 - Double(last + 1)
+                #expect(leftMargin >= 13 && rightMargin >= 13,
+                        "Ink clips original padding for \(name): \(leftMargin)/\(rightMargin)")
+                // Wider hardware can impose more than the natural inset.
+                // Otherwise verify actual rendered pixels, not only math.
+                if expectedWidth > notch.width {
+                    #expect(leftMargin <= 20 && rightMargin <= 20,
+                            "Unexpected dead space for \(name): \(leftMargin)/\(rightMargin)")
+                }
+                #expect(abs(leftMargin - rightMargin) <= 4)
                 #expect(greenOutlinePixels > 15)
                 #expect(brightPercentagePixels > 20)
                 if enabled {
@@ -680,6 +706,69 @@ import NotchWhoContract
         _ = tracker.update(previous: previous, current: info(99, false, false))
         #expect(tracker.delivered.isEmpty)
     }
+    @Test func etaOnlyGeometryReconcilesPauseAndResumeWithoutRenewingAlert() throws {
+        let p = preferences()
+        p.expandedCharging = false
+        p.playfulChargingMessages = false
+        p.showTimeToFull = true
+        p.peekDuration = 2
+        let m = NotchModel(prefs: p)
+        m.updateBattery(info(77, false, false), plugChanged: false)
+        m.updateBattery(info(77), plugChanged: true)
+        #expect(m.chargingBannerVisible)
+        let base = try #require(m.batteryPeekTiming).baseDeadline
+        var sizes: [CGSize] = []
+        m.chargingGeometryChanged = { [weak m] in if let m { sizes.append(m.size) } }
+        defer { m.chargingGeometryChanged = nil }
+        m.updateBattery(info(77, false), plugChanged: false)
+        #expect(!m.chargingBannerVisible && m.state == .peek)
+        #expect(m.batteryPeekTiming?.deadline == base)
+        var resumed = info(77)
+        resumed.minutesToFull = 77
+        m.updateBattery(resumed, plugChanged: false)
+        #expect(m.chargingBannerVisible)
+        #expect(m.batteryPeekTiming?.deadline == base)
+        #expect(m.batteryPeekTiming?.waitingForFirstEstimate == false)
+        #expect(sizes.map(\.height) == [m.notchSize.height, m.notchSize.height + NotchModel.chargingBannerHeight])
+    }
+
+    @Test func previewResizeCallbackCanPreemptItWithRealAlertWithoutRevivingFixture() async throws {
+        let p = preferences()
+        p.peekDuration = 1.0
+        p.showTimeToFull = true
+        p.playfulChargingMessages = true
+        let m = NotchModel(prefs: p)
+        m.updateBattery(info(45, false, false), plugChanged: false)
+        var preempted = false
+        m.chargingGeometryChanged = { [weak m] in
+            guard let m, !preempted, m.chargingPreviewBattery?.minutesToFull == 77 else { return }
+            preempted = true
+            m.updateBattery(info(45), plugChanged: true)
+        }
+        defer { m.chargingGeometryChanged = nil }
+        #expect(m.previewChargingAnimation())
+        let previewBase = try #require(m.chargingPreviewTiming).baseDeadline
+        try await sleepUntil(previewBase)
+        #expect(preempted)
+        #expect(m.chargingPreviewTiming == nil && m.chargingPreviewBattery == nil)
+        #expect(m.battery?.reportedPercent == 45 && m.presentationBattery == m.battery)
+        #expect(m.batteryPeekTiming != nil && m.state == .peek)
+    }
+
+    @Test func chargingBannerNeverShrinksUnderPhysicalHardwareAndCapsPanelWidth() {
+        let p = preferences()
+        p.expandedCharging = true
+        p.playfulChargingMessages = false
+        p.showTimeToFull = false
+        let layout = ChargingBannerLayout(info: info(77), prefs: p, expanded: true)
+        #expect(layout.shellWidth(hardwareWidth: 250, edgeInset: NotchModel.edgeInset,
+                                 maximumWidth: NotchModel.maxWidth) == 250)
+        #expect(layout.shellWidth(hardwareWidth: 720, edgeInset: NotchModel.edgeInset,
+                                 maximumWidth: NotchModel.maxWidth) == 720)
+        #expect(layout.shellWidth(hardwareWidth: 760, edgeInset: NotchModel.edgeInset,
+                                 maximumWidth: NotchModel.maxWidth) == NotchModel.maxWidth)
+    }
+
     @Test func playfulCompactBannerFoldsToNarrowPersistentWings() throws {
         let p = preferences()
         p.playfulChargingMessages = true
@@ -694,7 +783,9 @@ import NotchWhoContract
             m.updateBattery(info(64), plugChanged: true)
             #expect(m.chargingBannerVisible && !m.batteryPeekRetained)
             #expect(m.size.height == notch.height + 28)
-            #expect(m.size.width == max(320, notch.width + 120))
+            let layout = ChargingBannerLayout(info: info(64), prefs: p, expanded: false)
+            #expect(m.size.width == layout.shellWidth(hardwareWidth: notch.width,
+                      edgeInset: NotchModel.edgeInset, maximumWidth: NotchModel.maxWidth))
             #expect(m.battery?.status(playful: true) == "We're getting there.")
             let banner = ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120).background(Color(white: 0.22)))
             let bannerImage = try #require(banner.cgImage)
@@ -738,7 +829,9 @@ import NotchWhoContract
         m.updateBattery(detailed, plugChanged: true)
         #expect(m.chargingBannerVisible)
         #expect(m.size.height == m.notchSize.height + 28)
-        #expect(m.size.width == 520)
+        let detailedLayout = ChargingBannerLayout(info: detailed, prefs: p, expanded: true)
+        #expect(m.size.width == detailedLayout.shellWidth(hardwareWidth: m.notchSize.width,
+                  edgeInset: NotchModel.edgeInset, maximumWidth: NotchModel.maxWidth))
         let detailsImage = try #require(ImageRenderer(content: NotchView(model: m).frame(width: 760, height: 120).background(Color(white: 0.22))).cgImage)
         if let output = ProcessInfo.processInfo.environment["NOTCHAKO_BATTERY_SNAPSHOTS"] {
             let folder = URL(fileURLWithPath: output)

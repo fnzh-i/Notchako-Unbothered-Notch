@@ -165,7 +165,7 @@ private struct PeekView: View {
         .font(.system(size: 13, weight: .semibold))
         // The notch is black regardless of desktop appearance.
         .foregroundStyle(.white)
-        .padding(.horizontal, retained ? 8 : 14)
+        .padding(.horizontal, retained ? 8 : NotchModel.edgeInset)
     }
 
     @ViewBuilder private var batteryContent: some View {
