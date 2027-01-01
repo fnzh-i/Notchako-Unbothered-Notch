@@ -89,7 +89,7 @@ Charging details fit the content, with an outline and fill that share the same d
 
 Click the gear in the open notch and the settings pour out of the notch itself, in the same style. Click the gear again, or anywhere outside, to pour them back in.
 
-- **General:** open at login, haptic feedback (a little tap when the notch opens and when Notchako starts; you feel it on a Force Touch trackpad), Quit Notchako, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
+- **General:** Launch at Login (macOS Login Items status; opt in explicitly and approve in System Settings if required), haptic feedback (a little tap when the notch opens and when Notchako starts; you feel it on a Force Touch trackpad), Quit Notchako, open/close delay, and the mirror: on/off, Tiny or Full style, tile shape (Circle, Squircle, Rounded, Square) and flip
 - **Notch:** width, height, corner roundness, bounciness, animation speed, shadow
 - **Music:** show now playing, show the wings while closed, bars (Live audio or Animated), colour from album art, app icon
 - **Sounds:** on/off, volume, bubble size, pop on hover, pop on click, with Try it buttons
@@ -243,7 +243,7 @@ Sources/
 │   ├── Widgets.swift          Clock, calendar, notes and app shortcut widgets, edit mode
 │   ├── Shelf.swift            Shelf storage: drops, thumbnails, open/reveal/copy
 │   ├── ShelfView.swift        Shelf page, tray button and drag in/out
-│   ├── LoginItem.swift        "Open at login" (macOS Login Items)
+│   ├── LoginItem.swift        Launch at Login (macOS Login Items status)
 │   ├── AirDrop.swift          Sends files with AirDrop
 │   ├── Sounds.swift           Hover and click pops
 │   ├── Preferences.swift      Saved user settings

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Settings, poured out of the notch. Same black glass, rounded type and
@@ -6,7 +7,13 @@ import SwiftUI
 /// matches the design and works inside the floating notch panel.
 struct NotchSettingsView: View {
     let model: NotchModel
+    private let loginItem: LoginItemController?
     @Namespace private var tabHighlight
+
+    init(model: NotchModel, loginItem: LoginItemController? = nil) {
+        self.model = model
+        self.loginItem = loginItem
+    }
 
     var body: some View {
         VStack(spacing: NotchModel.settingsTabGap) {
@@ -23,7 +30,7 @@ struct NotchSettingsView: View {
 
             ZStack(alignment: .top) {
                 switch model.settingsTab {
-                case .general: adaptivePane(.general) { GeneralPane(prefs: model.prefs) }.transition(.settingsPane)
+                case .general: adaptivePane(.general) { GeneralPane(prefs: model.prefs, loginItem: loginItem) }.transition(.settingsPane)
                 case .notch: adaptivePane(.notch) { NotchPane(prefs: model.prefs) }.transition(.settingsPane)
                 case .music: adaptivePane(.music) { MusicPane(model: model) }.transition(.settingsPane)
                 case .sounds: adaptivePane(.sounds) { SoundsPane(prefs: model.prefs) }.transition(.settingsPane)
@@ -73,25 +80,20 @@ struct NotchSettingsView: View {
 
 // MARK: - Panes
 
-private struct GeneralPane: View {
+@MainActor
+struct GeneralPane: View {
     @Bindable var prefs: Preferences
-    @State private var openAtLogin = LoginItem.isEnabled
+    @State private var loginItem: LoginItemController
+
+    init(prefs: Preferences, loginItem: LoginItemController? = nil) {
+        self.prefs = prefs
+        _loginItem = State(initialValue: loginItem ?? LoginItemController())
+    }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 10) {
             Card {
-                Row("Open at login") {
-                    LiquidToggle(isOn: Binding(
-                        get: { openAtLogin },
-                        set: { on in
-                            openAtLogin = on
-                            // Show the real result (macOS might need approval first).
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                                withAnimation { openAtLogin = LoginItem.set(on) }
-                            }
-                        }))
-                }
-                .dimmed(!LoginItem.isSupported)
+                LoginItemSettingsRow(controller: loginItem)
                 Row("Haptic feedback") { LiquidToggle(isOn: $prefs.hapticsEnabled) }
                 Row("Open delay", detail: seconds(prefs.openDelay)) {
                     LiquidSlider(value: $prefs.openDelay, range: 0...0.5)
@@ -127,6 +129,65 @@ private struct GeneralPane: View {
                     withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { prefs.resetToDefaults() }
                 }
             }
+        }
+    }
+}
+
+/// Actual system state, shared by the live General pane and isolated render tests.
+@MainActor
+struct LoginItemSettingsRow: View {
+    let controller: LoginItemController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Row("Launch at Login") {
+                LiquidToggle(isOn: Binding(
+                    get: { controller.status.isEnabled },
+                    set: { controller.setEnabled($0) }
+                ))
+                .accessibilityLabel("Launch at Login")
+                .accessibilityValue(controller.status.accessibilityValue)
+                .accessibilityHint(controller.status.explanation ?? "Starts Notchako automatically after you log in.")
+                .accessibilityAction { controller.setEnabled(!controller.status.isEnabled) }
+                .dimmed(!controller.status.canToggle)
+                .accessibilityIdentifier("settings.launchAtLogin.toggle")
+            }
+            if controller.needsHelp {
+                if let explanation = controller.status.explanation {
+                    Text(explanation)
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings.launchAtLogin.status")
+                }
+                if let errorMessage = controller.errorMessage {
+                    Text(errorMessage)
+                        .font(.system(size: 11, weight: .medium, design: .rounded))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings.launchAtLogin.error")
+                }
+                if controller.canOpenSettings {
+                    HStack(spacing: 6) {
+                        PillButton("Open Login Items", symbol: "gearshape") { controller.openSettings() }
+                            .accessibilityIdentifier("settings.launchAtLogin.openSettings")
+                        if controller.status.canRemove {
+                            PillButton("Remove login item", symbol: "xmark.circle") { controller.setEnabled(false) }
+                                .accessibilityIdentifier("settings.launchAtLogin.remove")
+                        }
+                    }
+                }
+                Spacer(minLength: 3)
+            }
+        }
+        .onAppear { controller.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification).receive(on: RunLoop.main)) { _ in
+            controller.refresh()
+        }
+        // The notch is a nonactivating panel. Reopening General and switching
+        // the frontmost application also reconcile approval changed externally.
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification).receive(on: RunLoop.main)) { _ in
+            controller.refresh()
         }
     }
 }
