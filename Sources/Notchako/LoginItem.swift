@@ -17,14 +17,16 @@ enum LoginItemStatus: Equatable {
     }
 
     var isEnabled: Bool { self == .enabled }
-    var canToggle: Bool { self == .enabled || self == .notRegistered }
+    // A fresh installed app can report notFound before its first registration.
+    var canRegister: Bool { self == .notRegistered || self == .notFound }
+    var canToggle: Bool { self == .enabled || canRegister }
     var canRemove: Bool { self == .requiresApproval }
 
     var explanation: String? {
         switch self {
         case .enabled, .notRegistered: nil
         case .requiresApproval: "Approval required. Notchako won't launch automatically until enabled in Login Items."
-        case .notFound: "macOS couldn't find this login item. Use an installed copy of Notchako and check Login Items."
+        case .notFound: "macOS has not found this login item yet. Turn on Launch at Login to request registration."
         case .unavailable: "Launch at Login requires the Notchako app bundle."
         case .unknown: "macOS couldn't confirm the login item status. Check Login Items."
         }
@@ -35,7 +37,8 @@ enum LoginItemStatus: Equatable {
         case .enabled: "On"
         case .requiresApproval: "Off, approval required"
         case .notRegistered: "Off"
-        case .notFound, .unavailable, .unknown: "Unavailable"
+        case .notFound: "Off, login item not found"
+        case .unavailable, .unknown: "Unavailable"
         }
     }
 }
@@ -88,7 +91,7 @@ final class LoginItemController {
     /// The system may return approval-needed even when register() throws.
     func setEnabled(_ enabled: Bool) {
         refresh()
-        guard enabled ? status == .notRegistered : (status == .enabled || status.canRemove) else { return }
+        guard enabled ? status.canRegister : (status == .enabled || status.canRemove) else { return }
         errorMessage = nil
         var failed = false
         do {

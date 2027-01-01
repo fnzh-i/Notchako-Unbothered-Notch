@@ -110,6 +110,58 @@ private final class FakeLoginItemService: LoginItemServicing {
         #expect(controller.status == .notRegistered && controller.errorMessage == nil)
     }
 
+    @Test func notFoundIsOffAndExplicitlyRetryable() {
+        let service = FakeLoginItemService()
+        service.status = .notFound
+        let controller = LoginItemController(service: service)
+        controller.refresh()
+        #expect(controller.status == .notFound && !controller.status.isEnabled)
+        #expect(controller.status.canToggle && controller.status.canRegister)
+        #expect(controller.status.accessibilityValue == "Off, login item not found")
+        #expect(service.registers == 0 && service.unregisters == 0)
+        controller.setEnabled(false)
+        #expect(service.unregisters == 0)
+        controller.setEnabled(true)
+        #expect(service.registers == 1 && controller.status == .enabled)
+        controller.setEnabled(true)
+        #expect(service.registers == 1)
+    }
+
+    @Test func notFoundCanRequestApprovalAndCancel() {
+        let service = FakeLoginItemService()
+        service.status = .notFound
+        service.registerResult = .requiresApproval
+        service.failRegister = true
+        let controller = LoginItemController(service: service)
+        controller.setEnabled(true)
+        #expect(service.registers == 1 && controller.status == .requiresApproval)
+        #expect(!controller.status.isEnabled && controller.errorMessage == nil)
+        #expect(service.settingsOpens == 0)
+        controller.setEnabled(true)
+        #expect(service.registers == 1)
+        controller.setEnabled(false)
+        #expect(service.unregisters == 1 && controller.status == .notRegistered)
+    }
+
+    @Test func notFoundFailedAndUnconfirmedRegistrationRemainsOffAndRetryable() {
+        let service = FakeLoginItemService()
+        service.status = .notFound
+        service.registerResult = .notFound
+        let controller = LoginItemController(service: service)
+        service.failRegister = true
+        controller.setEnabled(true)
+        #expect(service.registers == 1 && controller.status == .notFound)
+        #expect(!controller.status.isEnabled && controller.status.canToggle && controller.errorMessage != nil)
+        service.failRegister = false
+        controller.setEnabled(true)
+        #expect(service.registers == 2 && controller.status == .notFound)
+        #expect(!controller.status.isEnabled && controller.status.canToggle && controller.errorMessage != nil)
+        service.registerResult = .enabled
+        controller.setEnabled(true)
+        #expect(service.registers == 3 && controller.status == .enabled && controller.errorMessage == nil)
+        #expect(service.settingsOpens == 0 && service.unregisters == 0)
+    }
+
     @Test func unsupportedUnavailableAndUnknownNeverMutate() {
         let service = FakeLoginItemService()
         service.isSupported = false
@@ -118,7 +170,7 @@ private final class FakeLoginItemService: LoginItemServicing {
         controller.setEnabled(true)
         controller.openSettings()
         service.isSupported = true
-        for state: LoginItemStatus in [.notFound, .unknown] {
+        for state: LoginItemStatus in [.unknown] {
             service.status = state
             controller.refresh()
             #expect(controller.status == state && !controller.status.canToggle)
@@ -166,7 +218,7 @@ private final class FakeLoginItemService: LoginItemServicing {
         model.settingsTab = .general
         let service = FakeLoginItemService()
         let controller = LoginItemController(service: service)
-        let statuses: [(String, LoginItemStatus)] = [("off", .notRegistered), ("on", .enabled), ("approval", .requiresApproval)]
+        let statuses: [(String, LoginItemStatus)] = [("off", .notRegistered), ("on", .enabled), ("approval", .requiresApproval), ("not-found", .notFound)]
         for (label, status) in statuses {
             service.status = status
             controller.refresh()
