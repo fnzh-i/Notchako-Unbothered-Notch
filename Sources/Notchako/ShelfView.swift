@@ -365,30 +365,53 @@ private struct ShelfTile: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shelf = model.shelf
-        Button { openItem() } label: {
-        VStack(spacing: 4) {
-            Group {
-                if !item.isAvailable {
-                    Image(systemName: "doc.badge.exclamationmark")
-                        .font(.system(size: 24))
-                        .foregroundStyle(.white.opacity(0.6))
-                } else if let thumb = shelf.thumbnails[item.url] {
-                    Image(nsImage: thumb).resizable().aspectRatio(contentMode: .fit)
-                } else {
-                    Image(systemName: "doc").font(.system(size: 24))
-                }
+        interactiveTile
+            .contextMenu { itemActions }
+            .confirmationDialog("Move saved copy to Trash?", isPresented: $confirmSavedCopyRemoval, titleVisibility: .visible) {
+                Button("Move to Trash", role: .destructive) { remove() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This copy was saved by Notchako. You can recover it from Trash. If moving to Trash fails, it stays on the shelf.")
             }
-            .frame(width: 52, height: 52)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .shadow(color: .black.opacity(0.4), radius: 3, y: 2)
+            .help(tileHelp)
+            .accessibilityElement(children: .contain)
+    }
 
+    private var statusLabel: String {
+        if !item.isAvailable { return "Unavailable" }
+        return item.isGenerated ? "Saved copy" : "File reference"
+    }
+
+    private var removalLabel: String {
+        item.isGenerated ? "Move saved copy to Trash" : "Remove reference from shelf"
+    }
+
+    private var tileHelp: String {
+        item.name + " · " + (item.isAvailable ? statusLabel : "Unavailable; reconnect or retry")
+    }
+
+    private var primaryButton: some View {
+        Button(action: openItem) { tileLabel }
+            .buttonStyle(.plain)
+            .disabled(!canUseFile)
+            .focused($openFocused)
+            .accessibilityLabel(item.name)
+            .accessibilityValue(statusLabel)
+            .accessibilityHint(item.isAvailable ? "Open file" : "File unavailable; use options to retry")
+    }
+
+    private var tileLabel: some View {
+        VStack(spacing: 4) {
+            thumbnail
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: .black.opacity(0.4), radius: 3, y: 2)
             VStack(spacing: 1) {
                 Text(item.name)
                     .font(.system(size: 10, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(!item.isAvailable ? "Unavailable" : item.isGenerated ? "Saved copy" : "File reference")
+                Text(statusLabel)
                     .font(.system(size: 8, weight: .medium))
                     .foregroundStyle(.white.opacity(item.isAvailable ? 0.65 : 0.85))
                     .lineLimit(1)
@@ -399,70 +422,89 @@ private struct ShelfTile: View {
         .frame(width: 74)
         .padding(.vertical, 6)
         .contentShape(Rectangle())
+    }
+
+    @ViewBuilder private var thumbnail: some View {
+        if !item.isAvailable {
+            Image(systemName: "doc.badge.exclamationmark")
+                .font(.system(size: 24))
+                .foregroundStyle(.white.opacity(0.6))
+        } else if let thumb = model.shelf.thumbnails[item.url] {
+            Image(nsImage: thumb).resizable().aspectRatio(contentMode: .fit)
+        } else {
+            Image(systemName: "doc").font(.system(size: 24))
         }
-        .buttonStyle(.plain)
-        .disabled(!item.isAvailable || model.isSnapshot || !model.capturePresentationAllowed)
-        .focused($openFocused)
-        .accessibilityLabel(item.name)
-        .accessibilityValue(item.isAvailable ? (item.isGenerated ? "Saved copy" : "File reference") : "Unavailable")
-        .accessibilityHint(item.isAvailable ? "Open file" : "File unavailable; use options to retry")
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(hovering || openFocused ? 0.1 : 0)))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.white.opacity(openFocused ? 0.8 : 0), lineWidth: 1).allowsHitTesting(false))
-        .overlay(alignment: .topLeading) {
-            // A real, always-present keyboard/VoiceOver route. Unlike the
-            // hover-only X, this also works when the file is unavailable.
-            if !model.isSnapshot {
-                Menu {
-                    itemActions
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 9, weight: .semibold))
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color(white: 0.25)))
-                }
-                .menuStyle(.button)
-                .menuIndicator(.hidden)
-                .buttonStyle(.plain)
-                .fixedSize()
-                .padding(4)
-                .accessibilityLabel("Options for \(item.name)")
-                .help("File options")
-                .disabled(!model.capturePresentationAllowed)
+    }
+
+    private var tileWithBadges: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return primaryButton
+            .background(shape.fill(.white.opacity(hovering || openFocused ? 0.1 : 0)))
+            .overlay(shape.strokeBorder(.white.opacity(openFocused ? 0.8 : 0), lineWidth: 1).allowsHitTesting(false))
+            .overlay(alignment: .topLeading) { optionsBadge }
+            .overlay(alignment: .topTrailing) { removeBadge }
+    }
+
+    @ViewBuilder private var optionsBadge: some View {
+        // Always-present native keyboard/VoiceOver route, including when
+        // an unavailable file's primary Open button is disabled.
+        if !model.isSnapshot {
+            Menu { itemActions } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Color(white: 0.25)))
             }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .fixedSize()
+            .padding(4)
+            .accessibilityLabel("Options for \(item.name)")
+            .help("File options")
+            .disabled(!model.capturePresentationAllowed)
         }
-        .overlay(alignment: .topTrailing) {
-            if hovering {
-                Button {
-                    Sounds.play(.press)
-                    requestRemoval()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color(white: 0.25)))
-                        .overlay(Circle().stroke(.white.opacity(0.15), lineWidth: 0.5))
-                }
-                .buttonStyle(.plain)
-                .padding(4)          // inside the tile, so the shelf edge never cuts it off
-                .help(item.isGenerated ? "Move saved copy to Trash" : "Remove reference from shelf")
-                .accessibilityLabel(item.isGenerated ? "Move saved copy to Trash" : "Remove reference from shelf")
-                .transition(.scale(scale: 0.4).combined(with: .opacity))
+    }
+
+    @ViewBuilder private var removeBadge: some View {
+        if hovering {
+            Button {
+                Sounds.play(.press)
+                requestRemoval()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Color(white: 0.25)))
+                    .overlay(Circle().stroke(.white.opacity(0.15), lineWidth: 0.5))
             }
+            .buttonStyle(.plain)
+            .padding(4)
+            .help(removalLabel)
+            .accessibilityLabel(removalLabel)
+            .transition(.scale(scale: 0.4).combined(with: .opacity))
         }
-        .contentShape(Rectangle())
-        .scaleEffect(reduceMotion ? 1 : (pressed ? 0.92 : (hovering ? 1.04 : 1)))
-        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
-        .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.65), value: hovering)
-        .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.6), value: pressed)
-        // Drag sideways to scroll; pull it out of the row to take the full file with you.
-        .gesture(DragGesture(minimumDistance: 3)
+    }
+
+    private var interactiveTile: some View {
+        tileWithBadges
+            .contentShape(Rectangle())
+            .scaleEffect(reduceMotion ? 1 : (pressed ? 0.92 : (hovering ? 1.04 : 1)))
+            .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
+            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.65), value: hovering)
+            .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.6), value: pressed)
+            .gesture(tileDrag)
+    }
+
+    private var tileDrag: some Gesture {
+        DragGesture(minimumDistance: 3)
             .onChanged { v in
                 let next = ShelfDragIntent.classify(v.translation, current: intent)
                 if next == .takeOut && intent != .takeOut {
                     if intent == .scroll { panEnded(0) }
                     if item.isAvailable {
-                        if !ShelfDragOut.begin(item, thumbnail: shelf.thumbnails[item.url], model: model) {
-                            showNotice(shelf.lastError ?? "File is unavailable to drag.")
+                        if !ShelfDragOut.begin(item, thumbnail: model.shelf.thumbnails[item.url], model: model) {
+                            showNotice(model.shelf.lastError ?? "File is unavailable to drag.")
                         }
                     } else {
                         showNotice("This file is unavailable. Reconnect its location or retry.")
@@ -474,16 +516,7 @@ private struct ShelfTile: View {
             .onEnded { v in
                 if intent == .scroll { panEnded(v.predictedEndTranslation.width) }
                 intent = .undecided
-            })
-        .contextMenu { itemActions }
-        .confirmationDialog("Move saved copy to Trash?", isPresented: $confirmSavedCopyRemoval, titleVisibility: .visible) {
-            Button("Move to Trash", role: .destructive) { remove() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This copy was saved by Notchako. You can recover it from Trash. If moving to Trash fails, it stays on the shelf.")
-        }
-        .help(item.name + (item.isAvailable ? (item.isGenerated ? " · Saved copy" : " · File reference") : " · Unavailable; reconnect or retry"))
-        .accessibilityElement(children: .contain)
+            }
     }
 
     @ViewBuilder private var itemActions: some View {
