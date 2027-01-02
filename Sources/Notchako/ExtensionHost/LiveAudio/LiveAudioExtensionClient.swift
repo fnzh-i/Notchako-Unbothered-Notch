@@ -265,8 +265,9 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     /// The host's activity coordinator gained or lost this companion's
     /// visualization activity (begun, ended, expired or dropped on disconnect).
     func visualizationChanged(_ active: Bool) {
+        let connected = isConnected
         shared.withLock { state in
-            if active && state.presentationAllowed && state.wanted && isConnected {
+            if active && state.presentationAllowed && state.wanted && connected {
                 state.visualizing = true
             } else {
                 state.zero()
