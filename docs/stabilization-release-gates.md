@@ -4,18 +4,44 @@
 
 ## Integrated work and evidence
 
-The completed local-source stabilization sequence on main comprises [PR #16](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/16) (release foundation, `9848edb`), [#17](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/17) (shelf custody, `2f83cd4`), [#18](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/18) (capture and privacy, `4340f97`), [#19](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/19) (note recovery, `5f0226e`) and [#20](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/20) (responsive runtime, `3b40227`). The accessibility integration is the final candidate being verified. The earlier [#15](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/15) changed Launch at Login to reconcile native service status without silent registration.
+The completed local-source stabilization sequence on main comprises [PR #16](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/16) (release foundation, `9848edb`), [#17](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/17) (shelf custody, `2f83cd4`), [#18](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/18) (capture and privacy, `4340f97`), [#19](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/19) (note recovery, `5f0226e`) and [#20](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/20) (responsive runtime, `3b40227`). [PR #21](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/21) (accessibility and final engineering source, `e196196`) completed the sequence. The earlier [#15](https://github.com/fnzh-i/Notchako-Unbothered-Notch/pull/15) changed Launch at Login to reconcile native service status without silent registration.
 
 | Area | What the source or existing tests establish | What they do not establish |
 | --- | --- | --- |
-| Release foundation | Edition-specific package inventory and third-party notices; exact reviewed SDK pin; developer-only commands excluded from public Release graphs; distribution fixtures and fail-closed package verifier | A new signed/notarized artifact, Apple approval, or permission to ship |
+| Release foundation | Edition-specific package inventory and third-party notices; exact reviewed SDK pin; developer-only commands excluded from public Release graphs; distribution fixtures and fail-closed package verifier | Notarization, Apple approval, or permission to ship; local signing evidence is below |
 | Shelf custody | Explicit app-owned copies versus original references, transactional persistence and deletion safeguards; synthetic isolated tests | Every real file-provider/bookmark lifecycle or recovery of data lost before the fix |
 | Capture, privacy | Host capture eligibility, session invalidation and revised edition disclosures; privacy link and proposed website copy | Actual TCC transitions on a user's Mac, physical capture-indicator timing, or published website/ASC declarations |
 | Notes recovery | Versioned state; exact text captured on clear/remove/profile deletion; restore into new widget without overwrite; permanent deletion confirmation; bounded archive and fail-closed malformed/stale/write scenarios | Automatic downgrade migration, full edit history, secure erasure, power-loss guarantee, or interactive accessibility verification |
 | Responsive runtime | Bounded scripted artwork, process/track confirmation, truthful playback and command state; visibility/cancellation policies | Real Spotify/Music/Direct companion interoperability under process races and actual OS permission/media changes |
 | Accessibility | Native controls/labels, keyboard entry and Escape paths, menu reorder, keyboard-accessible shortcut overflow and per-card Calendar ownership | Real VoiceOver focus/announcement/activation, keyboard and physical pointer behavior on all screen configurations |
 
-The Notes recovery integration was tested separately in an isolated synthetic environment: Direct 347 host + 13 FluidMotion tests, standalone Store 204 host + 13 FluidMotion tests, and 16 focused Python distribution tests passed at that earlier snapshot. These are historical receipts, not final candidate totals or an assertion that every edition was tested there. The final integrated accessibility candidate requires its own QA result.
+The Notes recovery integration was tested separately in an isolated synthetic environment: Direct 334 host + 13 FluidMotion executed passes (13 external-harness skips), standalone Store 204 host + 13 FluidMotion executed passes, and 16 focused Python distribution tests. These are historical receipts, not final candidate totals.
+
+### Final integrated engineering QA (2027-01-02)
+
+The package source commit is `e196196f524df28648ae1ecd55109216420fb133`, tree `7043d32897fd5f78e45e8abd07695badef28d07f`. Final native and policy gates:
+
+| Edition/gate | Executed passes | Intentional external harness skips |
+| --- | ---: | ---: |
+| Direct | 378 | 13 |
+| Standalone App Store | 247 | 0 |
+| Experimental companion Store | 319 | 9 |
+| Distribution/privacy policy | 90 | 0 |
+| **Total** | **1,034** | **22** |
+
+Direct was verified on the code-identical revision preceding the two documentation-file changes; standalone Store, companion Store and policy checks passed on the final source. All three editions verified actual offscreen native compact scroll and top-strip rendering at 400/520/570pt. Tests used synthetic data, not real captures, devices, permissions, actual VoiceOver or user files.
+
+### Final local universal archive verification
+
+All three canonical packaging scripts built and their independently extracted archives passed distribution checks. Both arm64 and x86_64 Mach-O slices declare macOS 15.0 minimum; actual older-OS execution remains untested. Edition-specific notice inventory, privacy manifests, no developer command flags and package signatures were checked.
+
+| Local artifact | Version | Signing | Bytes | SHA-256 |
+| --- | --- | --- | ---: | --- |
+| Direct ZIP | 1.2.2 (11) | Developer ID, timestamped, hardened runtime | 5,266,193 | `901a661754c980d28327dc713988a5d2c21dbec3bc182c13db15d7ac5d47de3e` |
+| Standalone Store validation ZIP | 1.2.1 (10) | Ad-hoc, local validation only | 4,468,464 | `88ce2a5b1b8f7a6158ad718fd06ecf546d744d10ace47663fd663acf2fcdb14f` |
+| Experimental companion Store validation ZIP | 1.2.1 (10) | Ad-hoc, local experimental only | 4,113,926 | `c4938145e93860e1d8c5c40b1d875126a89446c6a33f951eb94353136aada6b5` |
+
+The Direct candidate retains its existing verified public Sparkle settings and exact third-party notices. The current public appcast and old release archive signatures independently verified; no new feed or version was published. The candidate is signed, **not notarized**, and has the same version/build as the existing public release, not a new update. No matching Notchako Store provisioning profile was available, so neither Store package is distribution-signed; companion validation cannot reach release companions. No package was installed, submitted, uploaded or published. These hashes identify local artifacts, not publicly available downloads. This documentation update does not change build inputs or claim subsequent binary re-signing.
 
 The Calendar owner helper has deterministic tests for duplicate and multiple mounts and last-card teardown; the actual feed removes its observer and clears displayed events when the last owner leaves. Shortcut layout tests cover exact partition into visible paths plus overflow at compact and larger widths, including empty/full cards. A reserved More Apps cell provides access to hidden paths rather than discarding them. Real EventKit and app-launch behavior remain manual gates.
 
