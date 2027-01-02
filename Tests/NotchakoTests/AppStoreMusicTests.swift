@@ -61,6 +61,74 @@ import Testing
         #expect(asked.withLock { !$0 })
     }
 
+    @MainActor @Test func explicitRetryCannotFollowSecondPlayerRelaunch() async {
+        let initialMusic = ScriptedProcessIdentity(pid: 101, launchDate: Date(timeIntervalSince1970: 1))
+        let initialSpotify = ScriptedProcessIdentity(pid: 102, launchDate: Date(timeIntervalSince1970: 1))
+        let laterSpotify = ScriptedProcessIdentity(pid: 103, launchDate: Date(timeIntervalSince1970: 2))
+        let processes = OSAllocatedUnfairLock(initialState: [.music: initialMusic, .spotify: initialSpotify] as [ScriptedPlayer: ScriptedProcessIdentity])
+        let checks = OSAllocatedUnfairLock(initialState: [(String, Bool)]())
+        let blockMusic = OSAllocatedUnfairLock(initialState: false)
+        let entered = OSAllocatedUnfairLock(initialState: false)
+        let release = DispatchSemaphore(value: 0)
+        let source = ScriptedNowPlaying(permissionCheck: { bundle, ask in
+            checks.withLock { $0.append((bundle, ask)) }
+            if ask { return noErr }
+            if bundle == ScriptedPlayer.music.bundleID, blockMusic.withLock({ $0 }) {
+                entered.withLock { $0 = true }; _ = release.wait(timeout: .now() + 2)
+            }
+            return OSStatus(errAEEventWouldRequireUserConsent)
+        }, runningIdentity: { player in processes.withLock { $0[player] } }, execute: { _ in ScriptedExecution(text: "") })
+        defer { source.stop(); release.signal() }
+        source.start { _, _ in }
+        #expect(await waitUntil { checks.withLock { $0.count >= 2 } && source.canRetryPermissions })
+        blockMusic.withLock { $0 = true }
+        source.retryPermissions()
+        #expect(await waitUntil { entered.withLock { $0 } })
+        processes.withLock { $0[.spotify] = laterSpotify }
+        release.signal()
+        #expect(await waitUntil { checks.withLock { events in events.filter { $0.0 == ScriptedPlayer.spotify.bundleID && !$0.1 }.count >= 2 } })
+        #expect(checks.withLock { events in events.contains { $0.0 == ScriptedPlayer.music.bundleID && $0.1 } })
+        #expect(checks.withLock { events in !events.contains { $0.0 == ScriptedPlayer.spotify.bundleID && $0.1 } })
+    }
+
+    @MainActor @Test func explicitRetryDoesNotPromptRelaunchedTargetAfterBlockedPreflight() async {
+        let initial = ScriptedProcessIdentity(pid: 201, launchDate: Date(timeIntervalSince1970: 1))
+        let replacement = ScriptedProcessIdentity(pid: 201, launchDate: Date(timeIntervalSince1970: 2))
+        let process = OSAllocatedUnfairLock(initialState: initial)
+        let checks = OSAllocatedUnfairLock(initialState: [Bool]())
+        let entered = OSAllocatedUnfairLock(initialState: false)
+        let release = DispatchSemaphore(value: 0)
+        let source = ScriptedNowPlaying(permissionCheck: { _, ask in
+            let count = checks.withLock { $0.append(ask); return $0.count }
+            if count == 2 { entered.withLock { $0 = true }; _ = release.wait(timeout: .now() + 2) }
+            return OSStatus(errAEEventWouldRequireUserConsent)
+        }, runningIdentity: { $0 == .spotify ? process.withLock { $0 } : nil }, execute: { _ in ScriptedExecution(text: "") })
+        defer { source.stop(); release.signal() }
+        source.start { _, _ in }
+        #expect(await waitUntil { source.canRetryPermissions })
+        source.retryPermissions()
+        #expect(await waitUntil { entered.withLock { $0 } })
+        process.withLock { $0 = replacement }; release.signal()
+        #expect(await waitUntil { checks.withLock { $0.count >= 3 } })
+        #expect(checks.withLock { $0 } == [false, false, false])
+    }
+
+    @MainActor @Test func missingCommandResultIsFailureNotSuccess() async {
+        let state = fields("S", "A", "B", "paused", "1", "100", "false", "false", "id", "")
+        let source = ScriptedNowPlaying(permissionCheck: { _, _ in noErr }, running: { $0 == .spotify }, execute: { script in
+            if script.contains("playpause") { return ScriptedExecution() } // missing value, no AppleScript error
+            return ScriptedExecution(text: state)
+        })
+        defer { source.stop() }
+        var current: NowPlayingInfo?
+        source.start { info, _ in current = info }
+        #expect(await waitUntil { current != nil })
+        source.send(.togglePlayPause, current: current)
+        #expect(await waitUntil { source.supportedApps.contains("did not confirm") })
+        #expect(current?.playing == false)
+        #expect(ScriptedPlayer.spotify.commandScript(.togglePlayPause).contains(ScriptedPlayer.commandSuccess))
+    }
+
     @MainActor @Test func refreshBurstIsCoalescedAndStoppedCallbacksCannotPublish() async {
         let entered = OSAllocatedUnfairLock(initialState: 0)
         let release = DispatchSemaphore(value: 0)
@@ -98,7 +166,7 @@ import Testing
                     _ = release.wait(timeout: .now() + 2)
                     return ScriptedExecution(error: -1)
                 }
-                return ScriptedExecution(text: "")
+                return ScriptedExecution(text: ScriptedPlayer.commandSuccess)
             }
             return ScriptedExecution(text: state)
         })
@@ -126,7 +194,7 @@ import Testing
         let entered = OSAllocatedUnfairLock(initialState: false)
         let release = DispatchSemaphore(value: 0)
         let source = ScriptedNowPlaying(permissionCheck: { _, _ in noErr }, running: { $0 == .spotify }, execute: { script in
-            if script.contains("playpause") { commands.withLock { $0.append(script) }; return ScriptedExecution(text: "") }
+            if script.contains("playpause") { commands.withLock { $0.append(script) }; return ScriptedExecution(text: ScriptedPlayer.commandSuccess) }
             if block.withLock({ $0 }) { entered.withLock { $0 = true }; _ = release.wait(timeout: .now() + 2) }
             return ScriptedExecution(text: state.withLock { $0 })
         })

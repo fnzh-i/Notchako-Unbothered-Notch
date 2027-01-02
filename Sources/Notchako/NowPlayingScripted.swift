@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// A music app Notchako can talk to with Apple Events (AppleScript), the
 /// public, sandbox-friendly way. Used by the Mac App Store build.
 enum ScriptedPlayer: CaseIterable, Sendable {
+    static let commandSuccess = "notchako-command-ok"
     case music, spotify
 
     var bundleID: String {
@@ -76,7 +77,7 @@ enum ScriptedPlayer: CaseIterable, Sendable {
                 line = "set repeating to \(mode != 1)"
             }
         }
-        return wrap(line)
+        return wrap(line + "\nreturn \"\(Self.commandSuccess)\"")
     }
 
     /// Timeout each Apple Event. Errors propagate to the worker; a failed
@@ -134,7 +135,7 @@ enum ScriptedPlayer: CaseIterable, Sendable {
 }
 
 /// One reading of a music app.
-struct ScriptedTrack: Equatable {
+struct ScriptedTrack: Equatable, @unchecked Sendable {
     var info: NowPlayingInfo
     /// Changes when the song changes (used to refetch artwork).
     var trackID: String
@@ -163,7 +164,7 @@ struct ScriptedTrack: Equatable {
 
 /// Values crossing the serial worker boundary contain only copied metadata,
 /// never NSAppleScript or NSAppleEventDescriptor objects.
-struct ScriptedExecution {
+struct ScriptedExecution: Sendable {
     var text: String? = nil
     var artworkID: String? = nil
     var data: Data? = nil
@@ -177,17 +178,31 @@ final class ScriptedRunToken: @unchecked Sendable {
     func cancel() { lock.lock(); valid = false; lock.unlock() }
 }
 
+/// Explicit consent is bound to a running process, not merely a bundle ID.
+/// PID plus launch date also distinguishes a reused PID when macOS supplies it.
+struct ScriptedProcessIdentity: Equatable, Sendable {
+    let pid: Int32
+    let launchDate: Date?
+}
+
 /// macOS AppleScript objects are created, executed, and destroyed on a single
 /// serial worker. There is no unbounded cache of dynamic seek script strings.
 private final class ScriptedWorker: @unchecked Sendable {
     let queue = DispatchQueue(label: "notchako.scripted-music", qos: .userInitiated)
     let execute: (String) -> ScriptedExecution
-    let running: (ScriptedPlayer) -> Bool
-    let permission: @Sendable (String, Bool) -> OSStatus
+    let identity: (ScriptedPlayer) -> ScriptedProcessIdentity?
+    let permission: @Sendable (String, ScriptedProcessIdentity, Bool) -> OSStatus
 
-    init(execute: @escaping (String) -> ScriptedExecution, running: @escaping (ScriptedPlayer) -> Bool,
-         permission: @escaping @Sendable (String, Bool) -> OSStatus) {
-        self.execute = execute; self.running = running; self.permission = permission
+    init(execute: @escaping (String) -> ScriptedExecution, identity: @escaping (ScriptedPlayer) -> ScriptedProcessIdentity?,
+         permission: @escaping @Sendable (String, ScriptedProcessIdentity, Bool) -> OSStatus) {
+        self.execute = execute; self.identity = identity; self.permission = permission
+    }
+
+    static func liveIdentity(_ player: ScriptedPlayer) -> ScriptedProcessIdentity? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: player.bundleID)
+            .filter { !$0.isTerminated }.sorted { $0.processIdentifier < $1.processIdentifier }.first.map {
+                ScriptedProcessIdentity(pid: $0.processIdentifier, launchDate: $0.launchDate)
+            }
     }
 
     static func liveExecute(_ source: String) -> ScriptedExecution {
@@ -208,10 +223,11 @@ private final class ScriptedWorker: @unchecked Sendable {
 @MainActor final class ScriptedNowPlaying: NowPlayingSource {
     let isAvailable = true
     private enum Permission { case unknown, checking, allowed, needsConsent, denied, unavailable }
-    private enum Reading { case stopped, failed(OSStatus?), track(ScriptedTrack) }
-    private struct PendingCommand {
+    private enum Reading: Sendable { case stopped, failed(OSStatus?, ScriptedProcessIdentity), track(ScriptedTrack, ScriptedProcessIdentity) }
+    private struct PendingCommand: @unchecked Sendable {
         let player: ScriptedPlayer
         let trackID: String
+        let process: ScriptedProcessIdentity
         let command: PlayerCommand
     }
     private struct ArtworkKey: Hashable { let bundle: String; let track: String; let url: URL? }
@@ -226,7 +242,8 @@ private final class ScriptedWorker: @unchecked Sendable {
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var timer: Timer?
     private var permissions: [ScriptedPlayer: Permission] = [:]
-    private var retryTargets: Set<ScriptedPlayer> = []
+    private var permissionOwners: [ScriptedPlayer: ScriptedProcessIdentity] = [:]
+    private var retryTargets: [ScriptedPlayer: ScriptedProcessIdentity] = [:]
     private var tracks: [ScriptedPlayer: ScriptedTrack] = [:]
     private var shown: ScriptedTrack?
     private var pendingRefresh = false
@@ -251,11 +268,19 @@ private final class ScriptedWorker: @unchecked Sendable {
         return "Works with Apple Music and Spotify."
     }
 
-    init(permissionCheck: @escaping @Sendable (String, Bool) -> OSStatus = { ScriptedNowPlaying.permission(for: $0, ask: $1) },
-         running: @escaping (ScriptedPlayer) -> Bool = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleID).isEmpty },
+    init(permissionCheck: (@Sendable (String, Bool) -> OSStatus)? = nil,
+         running: ((ScriptedPlayer) -> Bool)? = nil,
+         runningIdentity: ((ScriptedPlayer) -> ScriptedProcessIdentity?)? = nil,
          execute: @escaping (String) -> ScriptedExecution = { ScriptedWorker.liveExecute($0) },
          fetchArtwork: @escaping @Sendable (URL) async -> Data? = { await ScriptedArtworkPolicy.load($0) }) {
-        worker = ScriptedWorker(execute: execute, running: running, permission: permissionCheck)
+        let identity: (ScriptedPlayer) -> ScriptedProcessIdentity?
+        if let runningIdentity { identity = runningIdentity }
+        else if let running { identity = { running($0) ? ScriptedProcessIdentity(pid: 1, launchDate: nil) : nil } }
+        else { identity = ScriptedWorker.liveIdentity }
+        worker = ScriptedWorker(execute: execute, identity: identity, permission: { bundle, process, ask in
+            if let permissionCheck { return permissionCheck(bundle, ask) }
+            return ScriptedNowPlaying.permission(for: process, ask: ask)
+        })
         self.fetchArtwork = fetchArtwork
     }
 
@@ -263,7 +288,7 @@ private final class ScriptedWorker: @unchecked Sendable {
         self.update = update
         guard token == nil else { return }
         token = ScriptedRunToken()
-        permissions.removeAll(); tracks.removeAll(); retryTargets.removeAll()
+        permissions.removeAll(); permissionOwners.removeAll(); tracks.removeAll(); retryTargets.removeAll()
         readingFailed = false; commandFailed = false
         let distributed = DistributedNotificationCenter.default()
         for player in ScriptedPlayer.allCases {
@@ -290,15 +315,17 @@ private final class ScriptedWorker: @unchecked Sendable {
         for (center, observer) in observers { center.removeObserver(observer) }
         observers.removeAll(); timer?.invalidate(); timer = nil
         update = nil; shown = nil; commands.removeAll(); pendingRefresh = false; confirmRefresh = false; confirmationWaiting = false
-        retryTargets.removeAll(); permissions.removeAll(); tracks.removeAll()
+        retryTargets.removeAll(); permissions.removeAll(); permissionOwners.removeAll(); tracks.removeAll()
         artworkPending = nil; artworkEpoch &+= 1; artworkTask?.cancel(); artworkTask = nil; artworkCache.removeAll()
         commandFailed = false; readingFailed = false
     }
 
     func retryPermissions() {
         guard token != nil else { return }
-        for player in ScriptedPlayer.allCases where worker.running(player) && permissions[player] != .allowed {
-            retryTargets.insert(player)
+        for player in ScriptedPlayer.allCases {
+            if let process = worker.identity(player), permissions[player] != .allowed || permissionOwners[player] != process {
+                retryTargets[player] = process
+            }
         }
         pendingRefresh = true; pump()
     }
@@ -306,11 +333,11 @@ private final class ScriptedWorker: @unchecked Sendable {
     func send(_ command: PlayerCommand, current: NowPlayingInfo?) {
         guard token != nil, let shown, shown.info.sourceTrackID != nil, let current, current.sourceTrackID == shown.info.sourceTrackID, current.sameTrack(as: shown.info),
               let player = ScriptedPlayer.allCases.first(where: { $0.bundleID == shown.info.bundleID }),
-              worker.running(player), permissions[player] == .allowed else { return }
+              let process = worker.identity(player), permissionOwners[player] == process, permissions[player] == .allowed else { return }
         if case .seek(let value) = command, NowPlayingTiming.position(value) == nil { return }
         if case .repeatMode(let mode) = command, !(1...3).contains(mode) { return }
-        let next = PendingCommand(player: player, trackID: shown.trackID, command: command)
-        if case .seek = command, let last = commands.last, last.player == player, last.trackID == shown.trackID,
+        let next = PendingCommand(player: player, trackID: shown.trackID, process: process, command: command)
+        if case .seek = command, let last = commands.last, last.player == player, last.trackID == shown.trackID, last.process == process,
            case .seek = last.command { commands[commands.count - 1] = next }
         else if commands.count < Self.commandLimit { commands.append(next) }
         else { commandFailed = true; update?(shown.info, nil); return }
@@ -323,22 +350,42 @@ private final class ScriptedWorker: @unchecked Sendable {
         pendingRefresh = true; pump()
     }
 
+    private func synchronizeProcesses() {
+        var changed = false
+        for player in ScriptedPlayer.allCases {
+            let process = worker.identity(player)
+            if let retry = retryTargets[player], retry != process { retryTargets[player] = nil }
+            if permissionOwners[player] != process {
+                permissionOwners[player] = process
+                permissions[player] = nil
+                if tracks.removeValue(forKey: player) != nil { changed = true }
+            }
+        }
+        if changed { apply([:], force: true) }
+    }
+
     private func pump() {
         guard let token, token.active, !workerBusy, !confirmationWaiting else { return }
-        // Silent preflight only. A prompt is possible exclusively from an
-        // explicit retry request, and only after a fresh active/running check.
-        if let player = ScriptedPlayer.allCases.first(where: { worker.running($0) && (retryTargets.contains($0) || permissions[$0] == nil || permissions[$0] == .unknown) }) {
-            let explicit = retryTargets.remove(player) != nil
+        synchronizeProcesses()
+        // Silent preflight only. Consent is tied to the exact process present
+        // when the user pressed Retry, and never follows a relaunch.
+        if let player = ScriptedPlayer.allCases.first(where: { permissionOwners[$0] != nil && (retryTargets[$0] != nil || permissions[$0] == nil || permissions[$0] == .unknown) }),
+           let process = permissionOwners[player] {
+            let explicit = retryTargets.removeValue(forKey: player) == process
             permissions[player] = .checking
             perform(token, work: { worker, token -> OSStatus in
-                guard token.active, worker.running(player) else { return OSStatus(procNotFound) }
-                let preflight = worker.permission(player.bundleID, false)
-                if explicit, preflight == OSStatus(errAEEventWouldRequireUserConsent), token.active, worker.running(player) {
-                    return worker.permission(player.bundleID, true)
+                guard token.active, worker.identity(player) == process else { return OSStatus(procNotFound) }
+                let preflight = worker.permission(player.bundleID, process, false)
+                if explicit, preflight == OSStatus(errAEEventWouldRequireUserConsent), token.active, worker.identity(player) == process {
+                    return worker.permission(player.bundleID, process, true)
                 }
                 return preflight
             }, then: { [weak self] status in
                 guard let self else { return }
+                guard self.worker.identity(player) == process else {
+                    self.permissions[player] = nil; self.permissionOwners[player] = nil
+                    self.pendingRefresh = true; return
+                }
                 switch status {
                 case noErr: self.permissions[player] = .allowed
                 case OSStatus(errAEEventWouldRequireUserConsent): self.permissions[player] = .needsConsent
@@ -352,18 +399,19 @@ private final class ScriptedWorker: @unchecked Sendable {
         if confirmRefresh || (pendingRefresh && commands.isEmpty) {
             let force = confirmRefresh
             confirmRefresh = false; pendingRefresh = false
-            let authorized = ScriptedPlayer.allCases.filter { permissions[$0] == .allowed }
+            let authorized = permissionOwners.filter { permissions[$0.key] == .allowed }
             perform(token, work: { worker, token -> [ScriptedPlayer: Reading] in
                 var values: [ScriptedPlayer: Reading] = [:]
                 for player in ScriptedPlayer.allCases {
                     guard token.active else { break }
-                    if !worker.running(player) { values[player] = .stopped; continue }
-                    guard authorized.contains(player) else { continue }
+                    guard let process = worker.identity(player) else { values[player] = .stopped; continue }
+                    guard authorized[player] == process else { continue }
                     let result = worker.execute(player.stateScript)
-                    if let error = result.error { values[player] = .failed(error) }
+                    guard worker.identity(player) == process else { values[player] = .stopped; continue }
+                    if let error = result.error { values[player] = .failed(error, process) }
                     else if result.text == "" { values[player] = .stopped }
-                    else if let text = result.text, let track = player.parse(text) { values[player] = .track(track) }
-                    else { values[player] = .failed(nil) }
+                    else if let text = result.text, let track = player.parse(text) { values[player] = .track(track, process) }
+                    else { values[player] = .failed(nil, process) }
                 }
                 return values
             }, then: { [weak self] readings in self?.apply(readings, force: force) }); return
@@ -371,15 +419,16 @@ private final class ScriptedWorker: @unchecked Sendable {
         while !commands.isEmpty {
             let next = commands.removeFirst()
             guard let shown, shown.trackID == next.trackID, shown.info.bundleID == next.player.bundleID,
-                  permissions[next.player] == .allowed else { continue }
+                  permissions[next.player] == .allowed, permissionOwners[next.player] == next.process else { continue }
             perform(token, work: { worker, token -> Bool in
-                guard token.active, worker.running(next.player) else { return false }
+                guard token.active, worker.identity(next.player) == next.process else { return false }
                 // Refresh exact track identity on the worker immediately before
                 // a command; never send a queued seek/control to a new song.
                 let state = worker.execute(next.player.stateScript)
                 guard token.active, state.error == nil, let text = state.text,
-                      next.player.parse(text)?.trackID == next.trackID, worker.running(next.player) else { return false }
-                return worker.execute(next.player.commandScript(next.command)).error == nil
+                      next.player.parse(text)?.trackID == next.trackID, worker.identity(next.player) == next.process else { return false }
+                let result = worker.execute(next.player.commandScript(next.command))
+                return result.error == nil && result.text == ScriptedPlayer.commandSuccess
             }, then: { [weak self] succeeded in
                 guard let self else { return }
                 self.commandFailed = !succeeded
@@ -396,8 +445,9 @@ private final class ScriptedWorker: @unchecked Sendable {
             artworkPending = nil
             guard let player = ScriptedPlayer.allCases.first(where: { $0.bundleID == track.info.bundleID }), let script = player.artworkScript else { return }
             let epoch = artworkEpoch
+            guard let process = permissionOwners[player], permissions[player] == .allowed else { return }
             perform(token, work: { worker, token -> ScriptedExecution in
-                guard token.active, worker.running(player) else { return ScriptedExecution(error: -1) }
+                guard token.active, worker.identity(player) == process else { return ScriptedExecution(error: -1) }
                 return worker.execute(script)
             }, then: { [weak self] result in
                 guard result.artworkID == track.trackID, let data = result.data else { return }
@@ -406,8 +456,8 @@ private final class ScriptedWorker: @unchecked Sendable {
         }
     }
 
-    private func perform<T>(_ token: ScriptedRunToken, work: @escaping (ScriptedWorker, ScriptedRunToken) -> T,
-                            then: @escaping @MainActor (T) -> Void) {
+    private func perform<T: Sendable>(_ token: ScriptedRunToken, work: @escaping @Sendable (ScriptedWorker, ScriptedRunToken) -> T,
+                            then: @escaping @MainActor @Sendable (T) -> Void) {
         workerBusy = true
         let worker = self.worker
         worker.queue.async { [weak self] in
@@ -426,10 +476,13 @@ private final class ScriptedWorker: @unchecked Sendable {
         readingFailed = false
         for (player, reading) in readings {
             switch reading {
-            case .track(let track): tracks[player] = track
+            case .track(let track, let process):
+                if worker.identity(player) == process { tracks[player] = track }
+                else { tracks[player] = nil }
             case .stopped: tracks[player] = nil
-                if !worker.running(player) { permissions[player] = nil }
-            case .failed(let error):
+                if worker.identity(player) == nil { permissions[player] = nil; permissionOwners[player] = nil; retryTargets[player] = nil }
+            case .failed(let error, let process):
+                guard worker.identity(player) == process else { tracks[player] = nil; continue }
                 readingFailed = true
                 if error == OSStatus(errAEEventNotPermitted) { permissions[player] = .denied; tracks[player] = nil }
             }
@@ -470,8 +523,8 @@ private final class ScriptedWorker: @unchecked Sendable {
         update?(shown.info, data)
     }
 
-    nonisolated private static func permission(for bundleID: String, ask: Bool) -> OSStatus {
-        let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
+    nonisolated private static func permission(for process: ScriptedProcessIdentity, ask: Bool) -> OSStatus {
+        let target = NSAppleEventDescriptor(processIdentifier: process.pid)
         guard let desc = target.aeDesc else { return OSStatus(procNotFound) }
         return AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, ask)
     }
