@@ -1,4 +1,4 @@
-#if !APPSTORE
+#if !APPSTORE && !EXTENSION_HOST
 import Foundation
 import Testing
 @testable import Notchako
