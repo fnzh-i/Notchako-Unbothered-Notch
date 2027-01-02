@@ -499,7 +499,7 @@ struct ExtensionEndToEndTests {
     }
 
     // (d)
-    @Test func sleepSuspendsAndWakeResumes() async throws {
+    @Test func sleepRevokesCaptureUntilFreshIntent() async throws {
         try await inWorld { world in
             let host = world.host
             try world.install(audioHarness)
@@ -507,18 +507,19 @@ struct ExtensionEndToEndTests {
             let launch = try #require(world.launches(audioHarness).first)
 
             world.workspace.send(.willSleep)
-            #expect(await waitUntil { world.status(audio.id)?.state == .suspended }, "\(launch.output)")
             #expect(await waitUntil { host.presentedActivity == nil })
             #expect(await waitUntil { !host.liveAudio.snapshot().live })
-            #expect(launch.output.contains("capture state=stopped"))
-            #expect(!launch.hasExited)
+            #expect(!host.liveAudio.captureWanted)
+            #expect(await waitUntil { launch.output.contains("capture state=stopped") || launch.hasExited })
 
             world.workspace.send(.didWake)
+            #expect(!host.liveAudio.captureWanted)
+            #expect(!host.liveAudio.snapshot().live)
+            // A fresh explicit request can restore synthetic fixture capture;
+            // no old activity or subscription command is replayed.
+            host.liveAudio.setCaptureWanted(true)
             #expect(await waitUntil { host.presentedActivity?.kind == .visualization && host.liveAudio.snapshot().live },
                     "\(launch.output)")
-            #expect(await waitUntil { world.status(audio.id)?.state == .active })
-            // The same process carried on; nothing was started again.
-            #expect(world.launches(audioHarness).count == 1)
         }
     }
 

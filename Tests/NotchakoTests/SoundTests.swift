@@ -10,6 +10,9 @@ import Testing
     @Test func soundsAreOnByDefaultAndCanBeTurnedOff() {
         let prefs = Preferences(store: UserDefaults(suiteName: "sounds-\(UUID())")!)
         #expect(prefs.soundsEnabled)
+        // Real application launch explicitly applies the current preference;
+        // do not inherit the global player state from another fixture.
+        prefs.applySounds()
         #expect(Sounds.enabled)
         prefs.soundsEnabled = false
         #expect(!Sounds.enabled)

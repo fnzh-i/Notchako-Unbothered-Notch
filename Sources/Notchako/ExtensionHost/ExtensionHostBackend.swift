@@ -63,6 +63,10 @@ protocol ExtensionHostBackend: AnyObject {
     var onDisconnect: ((ExtensionIdentifier) -> Void)? { get set }
     /// The Mac woke and the companion was told to resume: clients repeat what they want.
     var onResume: ((ExtensionIdentifier) -> Void)? { get set }
+    /// Independent physical sleep/wake reason; the host combines its own
+    /// display/lifecycle reasons before allowing presentation again.
+    var onCapturePresentationChanged: ((Bool) -> Void)? { get set }
+    func setCapturePresentationAllowed(_ allowed: Bool)
 
     func start(descriptors: [ExtensionDescriptor])
     /// Says goodbye to every connected companion and stops looking.
@@ -89,6 +93,15 @@ protocol ExtensionHostBackend: AnyObject {
     /// validate. Counted against its current connection, which ends after a
     /// few (architecture section 5.4).
     func reportSchemaFailure(for id: ExtensionIdentifier)
+}
+
+// Inert and testing transports may ignore the physical workspace gate.
+extension ExtensionHostBackend {
+    var onCapturePresentationChanged: ((Bool) -> Void)? {
+        get { nil }
+        set {}
+    }
+    func setCapturePresentationAllowed(_ allowed: Bool) {}
 }
 
 /// A backend that never finds, launches or sends anything, so every extension

@@ -42,8 +42,11 @@ struct NotchView: View {
         .onChange(of: model.prefs.showNowPlaying) { _, enabled in model.setNowPlayingEnabled(enabled) }
         .onChange(of: model.prefs.showMusicActivity) { model.musicChanged() }
         .onChange(of: model.prefs.visualizerMode) { model.musicChanged() }
+        .onChange(of: model.prefs.showCameraButton) { model.mirrorPreferencesChanged() }
+        .onChange(of: model.prefs.mirrorStyle) { model.mirrorPreferencesChanged() }
+        .allowsHitTesting(model.captureAvailability.isAllowed)
         .transaction { transaction in
-            if reduceMotion { transaction.animation = nil; transaction.disablesAnimations = true }
+            if reduceMotion || model.displaySleeping { transaction.animation = nil; transaction.disablesAnimations = true }
         }
     }
 
@@ -55,7 +58,7 @@ struct NotchView: View {
     }
 
     @ViewBuilder private func shades(_ size: CGSize) -> some View {
-        if reduceMotion || model.isSnapshot {
+        if reduceMotion || model.isSnapshot || model.displaySleeping {
             shape(size, LiquidWobble())          // Reduce Motion (and still renders): no squash and stretch
         } else {
             KeyframeAnimator(initialValue: LiquidWobble(), trigger: model.liquidPulse) { wobble in
@@ -273,9 +276,10 @@ private struct TopStrip: View {
                             }
                         }
                 } else if model.prefs.showCameraButton {
-                    NotchButton(symbol: "camera", active: page == .mirror, help: "Mirror") {
+                    NotchButton(symbol: "camera", active: page == .mirror, help: model.canOpenMirror || page == .mirror ? "Mirror" : "Camera is busy") {
                         model.show(page == .mirror ? .home : .mirror)
                     }
+                    .disabled(page != .mirror && !model.canOpenMirror)
                 }
                 NotchButton(symbol: "gearshape", active: page == .settings, help: "Settings") {
                     page == .settings ? model.closeSettings() : model.openSettings()
@@ -339,13 +343,14 @@ private struct MirrorBlob: View {
     var body: some View {
         let open = model.tinyMirrorLive
         let camera = model.camera
+        let request = model.mirrorRequest
         let radius = open ? model.prefs.mirrorShape.cornerRadius(tileSize) : 14
         let shape = RoundedRectangle(cornerRadius: radius, style: model.prefs.mirrorShape.style)
 
         KeyframeAnimator(initialValue: BlobWobble(), trigger: pulse) { wobble in
             ZStack {
                 if open {
-                    Group {
+                    ZStack {
                         switch camera.status {
                         case .denied: label("Allow camera")
                         case .unavailable: label("No camera")
@@ -361,8 +366,8 @@ private struct MirrorBlob: View {
                     .transition(.asymmetric(
                         insertion: .opacity.animation(.easeOut(duration: 0.25).delay(0.18)),
                         removal: .opacity.animation(.easeOut(duration: 0.08))))
-                    .onAppear { if !model.isSnapshot { camera.start() } }
-                    .onDisappear { if !model.isSnapshot { camera.stop() } }
+                    .onAppear { model.mirrorPresentationAppeared(request: request, tiny: true) }
+                    .onDisappear { model.mirrorPresentationDisappeared(request: request) }
                 } else {
                     MirrorGlyph(size: 16)
                         .foregroundStyle(.white.opacity(0.9))
@@ -394,11 +399,11 @@ private struct MirrorBlob: View {
         .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .onTapGesture {
             // Open it by tapping; turn it off with the off button in the top strip.
-            if !open { toggle() } else if camera.status == .denied { CameraController.openPrivacySettings() }
+            if !open && model.canOpenMirror { toggle() } else if open && camera.status == .denied { CameraController.openPrivacySettings() }
         }
         .animation(.spring(response: 0.45, dampingFraction: 0.75), value: model.prefs.mirrorShape)
         .animation(.easeOut(duration: 0.15), value: hovering)
-        .help(open ? "" : "Mirror")
+        .help(open ? "" : model.canOpenMirror ? "Mirror" : "Camera is busy")
     }
 
     private func toggle() {
@@ -425,6 +430,7 @@ private struct MirrorView: View {
 
     var body: some View {
         let camera = model.camera
+        let request = model.mirrorRequest
         ZStack(alignment: .topLeading) {
             Group {
                 switch camera.status {
@@ -449,8 +455,8 @@ private struct MirrorView: View {
         .padding(.horizontal, 14)
         .padding(.top, 6)
         .padding(.bottom, 14)
-        .onAppear { if !model.isSnapshot { camera.start() } }
-        .onDisappear { if !model.isSnapshot { camera.stop() } }   // camera light goes off as soon as you leave
+        .onAppear { model.mirrorPresentationAppeared(request: request, tiny: false) }
+        .onDisappear { model.mirrorPresentationDisappeared(request: request) }
     }
 
     private func message(_ text: String, button: String?, action: @escaping () -> Void) -> some View {

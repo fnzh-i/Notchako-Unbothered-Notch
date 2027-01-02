@@ -37,7 +37,12 @@ struct AudioBars: View {
     var height: CGFloat = 20
 
     var body: some View {
-        let playing = model.nowPlaying.info?.playing ?? false
+        let playing = (model.nowPlaying.info?.playing ?? false) && model.capturePresentationAllowed
+        #if EXTENSION_HOST
+        let presentationPlaying = playing && model.extensions.capturePresentationAllowed
+        #else
+        let presentationPlaying = playing
+        #endif
         if model.isSnapshot {
             // Image renders can't draw the layer-backed bars, so draw a still frame.
             HStack(alignment: .center, spacing: barWidth * 0.75) {
@@ -48,7 +53,7 @@ struct AudioBars: View {
             .frame(width: barWidth * 4 + barWidth * 0.75 * 3, height: height)
             .accessibilityHidden(true)
         } else {
-            bars(playing)
+            bars(presentationPlaying)
         }
     }
 

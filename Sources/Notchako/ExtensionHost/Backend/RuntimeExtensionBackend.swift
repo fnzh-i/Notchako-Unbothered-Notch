@@ -58,6 +58,7 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
     var onEvent: ((ExtensionIdentifier, ExtensionEvent) -> Void)?
     var onDisconnect: ((ExtensionIdentifier) -> Void)?
     var onResume: ((ExtensionIdentifier) -> Void)?
+    var onCapturePresentationChanged: ((Bool) -> Void)?
 
     /// One approved extension.
     private final class Entry {
@@ -102,6 +103,9 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
     private var stopping: Task<Void, Never>?
     private(set) var isStarted = false
     private(set) var isAsleep = false
+    private var presentationAllowed = true
+    private var privacyEpoch: UInt64 = 0
+    private var transportAllowed: Bool { presentationAllowed && !isAsleep }
 
     init(environment: ExtensionBackendEnvironment) {
         self.environment = environment
@@ -113,6 +117,7 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         guard !isStarted else { return }
         isStarted = true
         isAsleep = false
+        privacyEpoch &+= 1
         let registry = ExtensionRegistry(descriptors: descriptors)
         self.registry = registry
         order = registry.descriptors.map(\.id)
@@ -131,27 +136,32 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
     func stop() {
         guard isStarted else { return }
         isStarted = false
+        privacyEpoch &+= 1
+        needs.removeAll()
         environment.workspace.stopWatching()
         registryChanges?.cancel()
         registryChanges = nil
         var sessions: [ExtensionHostSession] = []
         var tasks: [Task<Void, Never>] = []
+        var priorClosings: [Task<Void, Never>] = []
         for entry in entries.values {
             entry.discovery?.cancel()
             entry.pending = []
             entry.connection = nil
             if let session = entry.session { sessions.append(session) }
             if let events = entry.events { tasks.append(events) }
+            if let closing = entry.closing { priorClosings.append(closing) }
         }
         entries = [:]
         order = []
         registry = nil
-        guard !sessions.isEmpty else { return }
+        guard !sessions.isEmpty || !priorClosings.isEmpty else { return }
         // Goodbye to every companion so none is left running. An attempt still
         // starting one says goodbye itself when it finishes (see `connect`).
         stopping = Task {
             await withTaskGroup(of: Void.self) { group in
                 for session in sessions { group.addTask { await session.disconnect(.hostQuit) } }
+                for closing in priorClosings { group.addTask { await closing.value } }
             }
             tasks.forEach { $0.cancel() }
         }
@@ -174,6 +184,55 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         timer.cancel()
         goodbyes.cancel()
         if self.stopping == stopping { self.stopping = nil }
+    }
+
+    /// Revoke the current transport generation, not just the UI. The SDK
+    /// cannot recall commands already written; send suspend to the old peer,
+    /// retire the session, and refuse all subsequent old inbound/queued work.
+    func setCapturePresentationAllowed(_ allowed: Bool) {
+        let wasAllowed = transportAllowed
+        presentationAllowed = allowed
+        if wasAllowed && !transportAllowed { revokePresentation() }
+        // Opening the gate must not restore old capture wishes. A fresh
+        // authoritative client setNeeded request is required.
+    }
+
+    private func revokePresentation(sendSuspend: Bool = true) {
+        privacyEpoch &+= 1
+        needs.removeAll()
+        let suspend = sendSuspend ? (try? ExtensionCommand(ExtensionLifecycleCommand(action: .suspend))) : nil
+        for id in order {
+            guard let entry = entries[id] else { continue }
+            entry.pending.removeAll()
+            entry.peek = false
+            if let suspend, let connection = entry.connection { try? connection.send(suspend) }
+            let session = entry.session
+            let previous = entry.closing
+            let attempt = entry.attempt
+            entry.events?.cancel()
+            entry.events = nil
+            entry.attempt = nil
+            entry.session = nil
+            entry.connection = nil
+            entry.streamLive = false
+            if entry.hostSawConnection {
+                entry.hostSawConnection = false
+                entry.reported = nil
+                onDisconnect?(id)
+            }
+            if let session {
+                entry.closing = Task {
+                    await previous?.value
+                    await session.disconnect(.idle)
+                    // A handshake that completed after revocation is retired
+                    // too. Wait before a new generation can connect.
+                    await attempt?.value
+                    await session.disconnect(.idle)
+                }
+            }
+            registry?.setLink(id, .idle)
+            report(id)
+        }
     }
 
     func refresh() {
@@ -204,6 +263,7 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
     }
 
     func setNeeded(_ needed: Bool, for id: ExtensionIdentifier) {
+        let needed = needed && transportAllowed
         guard needs[id, default: false] != needed else { return }
         needs[id] = needed
         guard isStarted, let entry = entries[id] else { return }
@@ -212,7 +272,7 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
     }
 
     func noteUserAction(for id: ExtensionIdentifier) {
-        guard isStarted, let entry = entries[id] else { return }
+        guard isStarted, transportAllowed, let entry = entries[id] else { return }
         let changed = entry.quitByUser || entry.blocked
         entry.quitByUser = false
         entry.blocked = false
@@ -224,7 +284,7 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
 
     @discardableResult
     func send(_ command: ExtensionCommand, to id: ExtensionIdentifier, replaceable: Bool) -> Bool {
-        guard isStarted, environment.canVerify, let entry = entries[id], preferences[id] == .enabled else { return false }
+        guard isStarted, transportAllowed, environment.canVerify, let entry = entries[id], preferences[id] == .enabled else { return false }
         if let connection = entry.connection, connection.currentEnd == nil {
             do {
                 try connection.send(command, replaceable: replaceable)
@@ -245,7 +305,7 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
     }
 
     func open(_ id: ExtensionIdentifier, settings: Bool) {
-        guard isStarted, environment.canVerify, let entry = entries[id] else { return }
+        guard isStarted, transportAllowed, environment.canVerify, let entry = entries[id] else { return }
         noteUserAction(for: id)
         if settings, let connection = entry.connection, connection.currentEnd == nil,
            let command = try? ExtensionCommand(ExtensionLifecycleCommand(action: .openSettings)),
@@ -256,14 +316,15 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         let descriptor = entry.descriptor
         let discovery = makeDiscovery()
         let opener = environment.opener
+        let epoch = privacyEpoch
         let url = settings ? URL(string: "\(descriptor.urlScheme)://\(NotchakoHost.settingsLaunchHost)") : nil
         Task { [weak self] in
             let result = await Self.run(discovery, descriptor)
+            guard let self, self.isStarted, self.transportAllowed, self.privacyEpoch == epoch else { return }
             switch result {
             case .success(let found):
                 try? await opener.open(url, withApplicationAt: found.location, activates: true)
             case .failure(let error):
-                guard let self, self.isStarted else { return }
                 self.registry?.applyDiscovery(id, .failure(error))
             }
         }
@@ -344,7 +405,7 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
     /// Notchako wants this companion connected now.
     private func wants(_ id: ExtensionIdentifier) -> Bool {
         guard let entry = entries[id], let record = registry?.record(for: id) else { return false }
-        return preferences[id] == .enabled && needs[id] == true && !entry.quitByUser
+        return transportAllowed && preferences[id] == .enabled && needs[id] == true && !entry.quitByUser
             && record.lifecycle.installation == .present && record.lifecycle.compatibility.isCompatible
     }
 
@@ -352,18 +413,22 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
     /// Never a reason to launch it or to stay connected.
     private func wantsPeek(_ id: ExtensionIdentifier) -> Bool {
         guard let entry = entries[id], entry.peek, let record = registry?.record(for: id) else { return false }
-        return preferences[id] == .enabled && !entry.quitByUser
+        return transportAllowed && preferences[id] == .enabled && !entry.quitByUser
             && record.lifecycle.installation == .present && record.lifecycle.compatibility.isCompatible
     }
 
     /// Asked by the session before each reconnect after a lost connection.
     private func stillWanted(_ id: ExtensionIdentifier) -> Bool {
-        isStarted && !isAsleep && wants(id)
+        isStarted && transportAllowed && wants(id)
+    }
+
+    private func wants(_ id: ExtensionIdentifier, epoch: UInt64) -> Bool {
+        isStarted && privacyEpoch == epoch && wants(id)
     }
 
     /// Starts or lets go of one companion to match what is wanted.
     private func evaluate(_ id: ExtensionIdentifier) {
-        guard isStarted, environment.canVerify, !isAsleep, let entry = entries[id] else { return }
+        guard isStarted, environment.canVerify, transportAllowed, let entry = entries[id] else { return }
         if wants(id) || wantsPeek(id) {
             if entry.connection == nil, entry.attempt == nil, !entry.streamLive, !entry.blocked { connect(id) }
         } else if entry.connection != nil {
@@ -372,11 +437,14 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
     }
 
     private func connect(_ id: ExtensionIdentifier) {
-        guard let entry = entries[id] else { return }
+        guard transportAllowed, let entry = entries[id] else { return }
+        let epoch = privacyEpoch
         let session = entry.session ?? makeSession(for: entry)
         let closing = entry.closing
         entry.attempt = Task { [weak self] in
             await closing?.value
+            guard let self, self.isStarted, self.transportAllowed, self.privacyEpoch == epoch,
+                  self.entries[id] === entry, entry.session === session else { return }
             let failed: Bool
             do {
                 try await session.ensureConnected()
@@ -384,9 +452,10 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
             } catch {
                 failed = true
             }
-            guard let self, self.isStarted, self.entries[id] === entry else {
-                // Notchako stopped while this was starting: say goodbye now.
-                if !failed { await session.disconnect(.hostQuit) }
+            guard self.isStarted, self.transportAllowed, self.privacyEpoch == epoch,
+                  self.entries[id] === entry, entry.session === session else {
+                // Notchako stopped or presentation was revoked while starting.
+                if !failed { await session.disconnect(self.isStarted ? .idle : .hostQuit) }
                 return
             }
             entry.attempt = nil
@@ -405,20 +474,22 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
 
     private func makeSession(for entry: Entry) -> ExtensionHostSession {
         let id = entry.id
+        let epoch = privacyEpoch
         let session = ExtensionHostSession(
             descriptor: entry.descriptor, host: environment.host, registry: registry ?? ExtensionRegistry(descriptors: []),
             locator: environment.locator,
             launcher: PeekAwareLauncher(base: WorkspaceExtensionLauncher(opener: environment.opener),
-                                        mayLaunch: { [weak self] in await self?.wants(id) ?? false }),
+                                        mayLaunch: { [weak self] in await self?.wants(id, epoch: epoch) ?? false }),
             validator: environment.validator, socketDirectory: environment.socketDirectory,
             acceptedEventTopics: ExtensionKitTopics.events.union(environment.eventTopics(id)),
             options: environment.options, connector: environment.connector,
-            isNeeded: { [weak self] in await self?.stillWanted(id) ?? false })
+            isNeeded: { [weak self] in await self?.wants(id, epoch: epoch) ?? false })
         entry.session = session
         entry.events = Task { [weak self] in
             for await item in session.events {
-                guard let self else { return }
-                await self.handle(item, from: id)
+                guard let self, self.privacyEpoch == epoch,
+                      self.entries[id]?.session === session, self.transportAllowed else { return }
+                await self.handle(item, from: id, session: session, epoch: epoch)
             }
         }
         return session
@@ -443,30 +514,31 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
 
     // MARK: Session events
 
-    private func handle(_ item: ExtensionSessionEvent, from id: ExtensionIdentifier) async {
-        guard isStarted, let entry = entries[id] else { return }
+    private func handle(_ item: ExtensionSessionEvent, from id: ExtensionIdentifier,
+                        session: ExtensionHostSession, epoch: UInt64) async {
+        guard isStarted, transportAllowed, privacyEpoch == epoch,
+              let entry = entries[id], entry.session === session else { return }
         switch item {
         case .connected:
             entry.streamLive = true
             // The welcome carried the status; a look ends here.
             entry.peek = false
-            let live = await entry.session?.currentConnection
-            guard isStarted, entries[id] === entry else { return }
+            let live = await session.currentConnection
+            guard isStarted, transportAllowed, privacyEpoch == epoch,
+                  entries[id] === entry, entry.session === session else { return }
             entry.connection = live
             report(id)
             guard wants(id) else {
                 release(id)
                 return
             }
-            if isAsleep, let suspend = try? ExtensionCommand(ExtensionLifecycleCommand(action: .suspend)) {
-                try? live?.send(suspend)
-            }
             let queued = entry.pending
             entry.pending = []
             for (command, replaceable) in queued { try? live?.send(command, replaceable: replaceable) }
         case .event(let event):
             // Status reports already updated the registry; the host never sees them raw.
-            guard event.topic != ExtensionStatusReport.topic else { return }
+            guard event.topic != ExtensionStatusReport.topic,
+                  entry.connection?.currentEnd == nil, entry.connection != nil else { return }
             onEvent?(id, event)
         case .disconnected(let end):
             entry.streamLive = false
@@ -496,29 +568,30 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
                 // it, one short look keeps the Extensions page current.
                 entry.quitByUser = false
                 entry.blocked = false
-                entry.peek = preferences[entry.id] == .enabled && !wants(entry.id)
+                entry.peek = transportAllowed && preferences[entry.id] == .enabled && !wants(entry.id)
             } else {
                 entry.peek = false
             }
             discover(entry.id)
         case .willSleep:
-            isAsleep = true
-            send(ExtensionLifecycleCommand(action: .suspend), toConnected: { _ in })
-        case .didWake:
-            isAsleep = false
-            send(ExtensionLifecycleCommand(action: .resume)) { [weak self] id in self?.onResume?(id) }
-            for id in order {
-                entries[id]?.blocked = false
-                evaluate(id)
+            guard !isAsleep else { return }
+            let wasAllowed = transportAllowed
+            // The native peer must hear suspend even if a host client then
+            // removes its last need and starts graceful teardown.
+            if wasAllowed, let suspend = try? ExtensionCommand(ExtensionLifecycleCommand(action: .suspend)) {
+                for entry in entries.values { try? entry.connection?.send(suspend) }
             }
-        }
-    }
+            let epoch = privacyEpoch
+            onCapturePresentationChanged?(false)
+            isAsleep = true
+            if wasAllowed && privacyEpoch == epoch { revokePresentation(sendSuspend: false) }
+        case .didWake:
+            guard isAsleep else { return }
+            isAsleep = false
+            onCapturePresentationChanged?(true)
+            // Never restore needs or replay old commands automatically.
+            // The host may recompute a newly authorized capture intent.
 
-    private func send(_ command: ExtensionLifecycleCommand, toConnected then: (ExtensionIdentifier) -> Void) {
-        guard let command = try? ExtensionCommand(command) else { return }
-        for id in order {
-            guard let connection = entries[id]?.connection, (try? connection.send(command)) != nil else { continue }
-            then(id)
         }
     }
 
@@ -531,13 +604,21 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         var report = ExtensionBackendReport(id: id)
         report.installation = record.lifecycle.installation
         report.compatibility = record.lifecycle.compatibility
-        report.link = record.lifecycle.link
-        report.reported = record.lifecycle.report
+        if transportAllowed && entry.session != nil {
+            // A retired session may update the shared registry while the
+            // new session is waiting for its goodbye; don't signal connected
+            // until the new session's own stream supplied its connection.
+            report.link = record.lifecycle.link == .connected && entry.connection == nil ? .connecting : record.lifecycle.link
+            report.reported = entry.connection == nil ? nil : record.lifecycle.report
+        } else {
+            report.link = .idle
+            report.reported = nil
+        }
         report.hasFailure = record.lifecycle.hasFailure
         report.installedVersion = record.manifest?.version
         report.summary = record.manifest?.summary
         report.location = record.location
-        report.isRunning = entry.isRunning || record.lifecycle.link == .connected
+        report.isRunning = entry.isRunning || report.link == .connected
         report.permissions = record.permissions
         report.detail = record.status?.message
         report.statusDetail = record.status?.detail

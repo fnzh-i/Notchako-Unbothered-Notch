@@ -82,6 +82,11 @@ final class ExtensionHost {
     /// What the coordinator presents right now.
     private(set) var presentedActivity: ExtensionActivity?
     private(set) var isStarted = false
+    /// Combine host visibility with the runtime's independent system-sleep fence.
+    private(set) var capturePresentationAllowed = true
+    @ObservationIgnored private var hostCaptureAllowed = true
+    @ObservationIgnored private var transportCaptureAllowed = true
+    @ObservationIgnored var onCapturePresentationChange: ((Bool) -> Void)?
 
     @ObservationIgnored let coordinator: ExtensionActivityCoordinator
     #if NOTCHWHO_EXTENSION
@@ -139,9 +144,15 @@ final class ExtensionHost {
         backend.onEvent = { [weak self] id, event in self?.received(event, from: id) }
         backend.onDisconnect = { [weak self] id in self?.disconnected(id) }
         backend.onResume = { [weak self] id in self?.resumed(id) }
+        backend.onCapturePresentationChanged = { [weak self] allowed in
+            guard let self else { return }
+            self.transportCaptureAllowed = allowed
+            self.reconcileCapturePresentation()
+        }
         // Preferences first, so nothing is started for an extension that is off.
         for status in statuses { backend.setPreference(status.lifecycle.preference, for: status.id) }
         backend.start(descriptors: statuses.map(\.descriptor))
+        if !hostCaptureAllowed { backend.setCapturePresentationAllowed(false) }
     }
 
     /// Says goodbye to every companion. Called when Notchako quits or hands over.
@@ -153,6 +164,7 @@ final class ExtensionHost {
         backend.onEvent = nil
         backend.onDisconnect = nil
         backend.onResume = nil
+        backend.onCapturePresentationChanged = nil
         for status in statuses { disconnected(status.id) }
         expiryWork?.cancel()
         expiryWork = nil
@@ -163,6 +175,35 @@ final class ExtensionHost {
     func stopAndWait() async {
         stop()
         await backend.waitUntilStopped(timeout: Self.quitWait)
+    }
+
+    /// Revocation reaches clients before the transport is suspended, so
+    /// cancel/stop messages can leave and pending user commands are discarded.
+    /// Opening the gate later does not re-arm a camera or recognition request.
+    func setCapturePresentationAllowed(_ allowed: Bool) {
+        guard hostCaptureAllowed != allowed else { return }
+        hostCaptureAllowed = allowed
+        if allowed {
+            backend.setCapturePresentationAllowed(true)
+            reconcileCapturePresentation()
+        } else {
+            reconcileCapturePresentation()
+            backend.setCapturePresentationAllowed(false)
+        }
+    }
+
+    private func reconcileCapturePresentation() {
+        let allowed = hostCaptureAllowed && transportCaptureAllowed
+        guard capturePresentationAllowed != allowed else { return }
+        capturePresentationAllowed = allowed
+        liveAudio.setCapturePresentationAllowed(allowed)
+        #if NOTCHWHO_EXTENSION
+        notchWho.setCapturePresentationAllowed(allowed)
+        #endif
+        if !allowed {
+            for status in statuses { coordinator.removeAll(ownedBy: status.id) }
+        }
+        onCapturePresentationChange?(allowed)
     }
 
     func refresh() {
@@ -193,7 +234,7 @@ final class ExtensionHost {
 
     /// Shows the companion's own settings window. Only ever called after a click.
     func openSettings(for id: ExtensionIdentifier) {
-        guard status(of: id) != nil else { return }
+        guard capturePresentationAllowed, status(of: id) != nil else { return }
         #if NOTCHWHO_EXTENSION
         // NotchWho stays wanted for a moment after this, like after a test.
         if id == NotchWhoExtension.identifier {
@@ -207,7 +248,7 @@ final class ExtensionHost {
 
     /// The companion asks for the permission itself, in its own name, after this click.
     func requestPermission(_ permission: ExtensionPermission, for id: ExtensionIdentifier) {
-        guard let status = status(of: id), status.descriptor.permissions.contains(permission) else { return }
+        guard capturePresentationAllowed, let status = status(of: id), status.descriptor.permissions.contains(permission) else { return }
         #if NOTCHWHO_EXTENSION
         // NotchWho runs only on demand: the click makes it wanted for a moment,
         // so the request reaches it instead of opening its window.
@@ -253,11 +294,14 @@ final class ExtensionHost {
     }
 
     private func received(_ event: ExtensionEvent, from id: ExtensionIdentifier) {
-        guard status(of: id)?.isEnabled == true else { return }
+        guard capturePresentationAllowed, status(of: id)?.isEnabled == true else { return }
         // A body that does not decode counts against the connection, which
         // ends after a few (architecture section 5.4).
         if event.carries(ExtensionActivityRequest.self) {
             guard let request = decode(event, as: ExtensionActivityRequest.self, from: id) else { return }
+            #if NOTCHWHO_EXTENSION
+            if id == NotchWhoExtension.identifier, !notchWho.acceptsRecognitionActivity(request.id) { return }
+            #endif
             coordinator.begin(request, from: id)
         } else if event.carries(ExtensionActivityEnd.self) {
             guard let end = decode(event, as: ExtensionActivityEnd.self, from: id) else { return }

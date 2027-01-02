@@ -15,7 +15,7 @@ extension ExtensionHost {
     /// trusted install; a test also needs it turned on, set up, idle and the
     /// camera free of the mirror.
     var notchWhoActions: Set<NotchWhoAction> {
-        guard let status = status(of: NotchWhoExtension.identifier), status.lifecycle.installation == .present else {
+        guard capturePresentationAllowed, let status = status(of: NotchWhoExtension.identifier), status.lifecycle.installation == .present else {
             return []
         }
         var actions: Set<NotchWhoAction> = [.openEnrollment, .openSettings]
@@ -32,13 +32,13 @@ extension ExtensionHost {
 
     /// Runs one verification session. Only ever called after a click.
     func startTest() {
-        guard status(of: NotchWhoExtension.identifier)?.isEnabled == true else { return }
+        guard capturePresentationAllowed, status(of: NotchWhoExtension.identifier)?.isEnabled == true else { return }
         notchWho.startTest()
     }
 
     /// Shows NotchWho's own setup window. Only ever called after a click.
     func openEnrollment() {
-        guard status(of: NotchWhoExtension.identifier) != nil else { return }
+        guard capturePresentationAllowed, status(of: NotchWhoExtension.identifier) != nil else { return }
         notchWho.openEnrollment()
     }
 }

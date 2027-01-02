@@ -36,6 +36,19 @@ final class NotchWhoExtensionClient {
     private(set) var status: NotchWhoStatusEvent?
     /// Whether Notchako's own mirror is using the camera.
     private(set) var hostCameraInUse = false
+    private(set) var capturePresentationAllowed = true
+    @ObservationIgnored private var requiresExplicitTest = false
+    @ObservationIgnored private var retiredActivities: [UUID] = []
+
+    /// Refuse a mirror while a companion request/session is known active.
+    /// This is host-side arbitration, not an invented remote camera ACK.
+    var canHostAcquireCamera: Bool {
+        !hostCameraInUse && hostReservationCanStart
+    }
+    var hostReservationCanStart: Bool {
+        capturePresentationAllowed && !phase.isActive && !holdsSession
+            && waiting == nil && !(isConnected && status?.busy == true)
+    }
     /// Called on every phase change, including `.idle` when the activity ends,
     /// expires or the companion disconnects.
     @ObservationIgnored var onPhaseChange: ((NotchWhoPhase) -> Void)?
@@ -73,6 +86,7 @@ final class NotchWhoExtensionClient {
 
     /// A body that does not decode is counted against the connection.
     func receive(_ event: ExtensionEvent) {
+        guard capturePresentationAllowed else { return }
         if event.carries(NotchWhoPhaseEvent.self) {
             guard let update = channel.decode(event, as: NotchWhoPhaseEvent.self) else { return }
             // Only the session the notch is presenting may change the mascot.
@@ -97,6 +111,7 @@ final class NotchWhoExtensionClient {
     /// The coordinator's activities changed: a session that began stops the
     /// launch wait; an ended or expired one goes idle and starts the grace.
     func activitiesChanged() {
+        guard capturePresentationAllowed else { return }
         let holding = coordinator.activities.contains { $0.owner == Self.identifier }
         if holding, !holdsSession {
             holdsSession = true
@@ -115,7 +130,7 @@ final class NotchWhoExtensionClient {
     func companionConnected() {
         isConnected = true
         // The companion starts fresh; tell it whether the mirror holds the camera.
-        if hostCameraInUse { channel.send(NotchWhoCommand(action: .hostCameraBusy)) }
+        if capturePresentationAllowed && hostCameraInUse { channel.send(NotchWhoCommand(action: .hostCameraBusy)) }
         // Commands queued for the start were delivered with the connection.
         if waiting == .connection {
             stopWaiting()
@@ -134,6 +149,7 @@ final class NotchWhoExtensionClient {
 
     /// The Mac woke and the companion resumed: repeat who holds the camera.
     func companionResumed() {
+        guard capturePresentationAllowed else { return }
         channel.send(NotchWhoCommand(action: hostCameraInUse ? .hostCameraBusy : .hostCameraFree), replaceable: true)
     }
 
@@ -153,6 +169,8 @@ final class NotchWhoExtensionClient {
     /// grace starts when the session ends, not at the click, so a slow start
     /// does not make Notchako let go before the session begins.
     func startTest() {
+        guard capturePresentationAllowed, !hostCameraInUse else { return }
+        requiresExplicitTest = false
         channel.userActed()
         want()
         channel.send(NotchWhoCommand(action: .startTest))
@@ -165,6 +183,7 @@ final class NotchWhoExtensionClient {
 
     /// Shows NotchWho's own setup window.
     func openEnrollment() {
+        guard capturePresentationAllowed, !hostCameraInUse else { return }
         channel.userActed()
         want()
         if !channel.send(NotchWhoCommand(action: .openEnrollment)) { channel.open(settings: true) }
@@ -173,6 +192,7 @@ final class NotchWhoExtensionClient {
 
     /// Shows NotchWho's own settings window.
     func openSettings() {
+        guard capturePresentationAllowed else { return }
         channel.userActed()
         want()
         let command = ExtensionLifecycleCommand(action: .openSettings)
@@ -183,6 +203,7 @@ final class NotchWhoExtensionClient {
     /// Lets NotchWho ask macOS for a permission in its own name. Only ever
     /// called after a click. Until it has asked once, it ignores tests.
     func requestPermission(_ permission: ExtensionPermission) {
+        guard capturePresentationAllowed, permission != .camera || !hostCameraInUse else { return }
         channel.userActed()
         want()
         let command = ExtensionLifecycleCommand(action: .requestPermission, permission: permission)
@@ -197,7 +218,40 @@ final class NotchWhoExtensionClient {
     func hostCameraChanged(inUse: Bool) {
         guard inUse != hostCameraInUse else { return }
         hostCameraInUse = inUse
+        guard capturePresentationAllowed else { return }
         channel.send(NotchWhoCommand(action: inUse ? .hostCameraBusy : .hostCameraFree), replaceable: true)
+    }
+
+    /// A privacy boundary retires the current request and any known activity.
+    /// A late renewal or new unsolicited session cannot restore the mascot
+    /// after wake: only a fresh explicit test can open that presentation gate.
+    func setCapturePresentationAllowed(_ allowed: Bool) {
+        guard capturePresentationAllowed != allowed else { return }
+        capturePresentationAllowed = allowed
+        if allowed {
+            if isConnected { companionResumed() }
+            return
+        }
+        requiresExplicitTest = true
+        for old in coordinator.activities where old.owner == Self.identifier {
+            if !retiredActivities.contains(old.id) { retiredActivities.append(old.id) }
+        }
+        if retiredActivities.count > 32 { retiredActivities.removeFirst(retiredActivities.count - 32) }
+        if needed || holdsSession || waiting != nil || phase.isActive { cancel() }
+        stopWaiting()
+        release?.cancel(); release = nil
+        activity = nil
+        holdsSession = false
+        show(.idle)
+        if needed {
+            needed = false
+            // Runtime clears queued commands when this need is withdrawn.
+            channel.setNeeded(false)
+        }
+    }
+
+    func acceptsRecognitionActivity(_ id: UUID) -> Bool {
+        capturePresentationAllowed && !hostCameraInUse && !requiresExplicitTest && !retiredActivities.contains(id)
     }
 
     // MARK: Helpers
