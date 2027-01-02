@@ -343,7 +343,10 @@ private final class FakeSource: NowPlayingSource {
         backend.emit(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true), from: audio)
         #expect(!client.snapshot().live)
         let bars = beginBars(backend)
-        // Levels that came just before the activity count once it starts.
+        // Frames received before activity begins are discarded. A fresh frame
+        // is required before the new visualization can be live.
+        #expect(!client.snapshot().live)
+        backend.emit(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true), from: audio)
         #expect(client.snapshot().live)
         backend.emit(ExtensionActivityEnd(id: bars.id), from: audio)
         #expect(!client.snapshot().live)

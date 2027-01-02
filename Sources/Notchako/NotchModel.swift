@@ -30,7 +30,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
             #if EXTENSION_HOST
             312
             #elseif APPSTORE
-            310
+            344 // fits accurate music/companion disclosure at minimum width
             #else
             292
             #endif

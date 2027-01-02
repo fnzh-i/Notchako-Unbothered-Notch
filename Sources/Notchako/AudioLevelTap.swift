@@ -17,10 +17,12 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
     private let gate = AudioCaptureGate()
     private let queue = DispatchQueue(label: "notchako.audiotap", qos: .userInteractive)
 
-    private var tapID = AudioObjectID(kAudioObjectUnknown)
-    private var aggregateID = AudioObjectID(kAudioObjectUnknown)
-    private var procID: AudioDeviceIOProcID?
+    private var resources = AudioTapResources<AudioDeviceIOProcID>()
     private var runningGeneration: UInt64?
+    private var attemptedGeneration: UInt64?
+    private var pendingStartGeneration: UInt64?
+    private var teardownBudget: AudioTeardownRetryBudget?
+    private var teardownRetryScheduled = false
     private var sampleRate: Float = 48_000
 
     // FFT working memory (allocated once).
@@ -51,31 +53,45 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
         // the request. A previously queued start or callback cannot rearm.
         let generation = gate.request(active)
         queue.async { [self] in
-            if let runningGeneration, runningGeneration != generation { stop() }
-            guard gate.isCurrent(generation), runningGeneration == nil else { return }
-            start(generation: generation)
+            // request() runs before dispatch, so callers on different threads
+            // may enqueue in the opposite generation order. A stale command
+            // must not cancel or stop the newer already-running capture.
+            guard let command = gate.queueCommand(for: generation, runningGeneration: runningGeneration) else { return }
+            pendingStartGeneration = command.pendingStartGeneration
+            if command.stopPrior { stop() }
+            startIfReady()
         }
     }
 
     // MARK: Core Audio
 
+    private func startIfReady() {
+        guard let generation = pendingStartGeneration, gate.isCurrent(generation),
+              runningGeneration == nil, resources.isEmpty, teardownBudget == nil,
+              attemptedGeneration != generation else { return }
+        attemptedGeneration = generation
+        start(generation: generation)
+    }
+
     private func start(generation: UInt64) {
-        guard gate.isCurrent(generation) else { return }
+        guard gate.isCurrent(generation), resources.isEmpty else { return }
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         description.uuid = UUID()
         description.isPrivate = true
         description.muteBehavior = .unmuted
         var tap = AudioObjectID(kAudioObjectUnknown)
-        guard AudioHardwareCreateProcessTap(description, &tap) == noErr else { return }
-        tapID = tap
-        guard gate.isCurrent(generation) else { stop(); return }
+        let tapStatus = AudioHardwareCreateProcessTap(description, &tap)
+        resources.tapID = tap // retain even a partially allocated handle on failure
+        guard tapStatus == noErr, tap != kAudioObjectUnknown, gate.isCurrent(generation) else {
+            failStart(generation); return
+        }
 
         var format = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
         var address = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat,
                                                  mScope: kAudioObjectPropertyScopeGlobal,
                                                  mElement: kAudioObjectPropertyElementMain)
-        if AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &format) == noErr, format.mSampleRate > 0 {
+        if AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &format) == noErr, format.mSampleRate > 0 {
             sampleRate = Float(format.mSampleRate)
         }
 
@@ -94,37 +110,37 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
             aggregate[kAudioAggregateDeviceMainSubDeviceKey] = output
             aggregate[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: output]]
         }
-        guard gate.isCurrent(generation) else { stop(); return }
+        guard gate.isCurrent(generation) else { failStart(generation); return }
         var device = AudioObjectID(kAudioObjectUnknown)
-        guard AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &device) == noErr else {
-            stop()
-            return
+        let deviceStatus = AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &device)
+        resources.aggregateID = device
+        guard deviceStatus == noErr, device != kAudioObjectUnknown, gate.isCurrent(generation) else {
+            failStart(generation); return
         }
-        aggregateID = device
-        guard gate.isCurrent(generation) else { stop(); return }
 
-        let status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { [weak self] _, input, _, _, _ in
+        var proc: AudioDeviceIOProcID?
+        let status = AudioDeviceCreateIOProcIDWithBlock(&proc, device, queue) { [weak self] _, input, _, _, _ in
             self?.process(input, generation: generation)
         }
-        guard status == noErr, gate.isCurrent(generation),
-              AudioDeviceStart(aggregateID, procID) == noErr else {
-            stop()
-            return
+        resources.procID = proc
+        guard status == noErr, let proc, gate.isCurrent(generation) else { failStart(generation); return }
+        // A failed start might have partly enabled IO. Treat the IOProc as
+        // needing stop until Core Audio confirms otherwise.
+        resources.needsStopIO = true
+        guard AudioDeviceStart(device, proc) == noErr, gate.isCurrent(generation) else {
+            failStart(generation); return
         }
-        guard gate.isCurrent(generation) else { stop(); return }
         runningGeneration = generation
     }
 
+    private func failStart(_ generation: UInt64) {
+        // Only this generation is revoked. A newer request must keep its own
+        // intent, but it still cannot allocate during uncertain teardown.
+        gate.revoke(generation)
+        stop()
+    }
+
     private func stop() {
-        if let procID {
-            AudioDeviceStop(aggregateID, procID)
-            AudioDeviceDestroyIOProcID(aggregateID, procID)
-        }
-        procID = nil
-        if aggregateID != kAudioObjectUnknown { AudioHardwareDestroyAggregateDevice(aggregateID) }
-        if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
-        aggregateID = AudioObjectID(kAudioObjectUnknown)
-        tapID = AudioObjectID(kAudioObjectUnknown)
         runningGeneration = nil
         ringCount = 0
         ring = [Float](repeating: 0, count: n)
@@ -134,6 +150,49 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
         magnitudes = [Float](repeating: 0, count: n / 2)
         peaks = [Float](repeating: 1e-4, count: Self.bandCount)
         smoothed = [Float](repeating: 0, count: Self.bandCount)
+        guard !resources.isEmpty, teardownBudget == nil else { return }
+        teardownBudget = AudioTeardownRetryBudget()
+        attemptTeardown()
+    }
+
+    private func attemptTeardown() {
+        guard teardownBudget != nil, !teardownRetryScheduled else { return }
+        let complete = resources.release(
+            stopIO: { AudioDeviceStop($0, $1) },
+            destroyIO: { AudioDeviceDestroyIOProcID($0, $1) },
+            destroyAggregate: { AudioHardwareDestroyAggregateDevice($0) },
+            aggregateAbsent: Self.aggregateAbsent,
+            destroyTap: { AudioHardwareDestroyProcessTap($0) })
+        if complete {
+            teardownBudget = nil
+            startIfReady()
+            return
+        }
+        // Never renew this budget from animation/visibility events. An OS
+        // failure leaves the handles reserved and capture unavailable until
+        // process exit, rather than creating another tap over an old one.
+        guard let delay = teardownBudget?.nextDelay() else {
+            Logger(subsystem: "dev.fnsh.notchako", category: "audioCapture")
+                .error("Audio teardown unconfirmed; preventing new capture allocation")
+            return
+        }
+        teardownRetryScheduled = true
+        queue.asyncAfter(deadline: .now() + delay) { [self] in
+            teardownRetryScheduled = false
+            attemptTeardown()
+        }
+    }
+
+    /// Aggregate destruction is documented as asynchronous. Success at the
+    /// destroy call alone is not proof the old object has disappeared.
+    private static func aggregateAbsent(_ id: AudioObjectID) -> Bool {
+        var property = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyClass,
+                                                  mScope: kAudioObjectPropertyScopeGlobal,
+                                                  mElement: kAudioObjectPropertyElementMain)
+        var objectClass = AudioClassID(0)
+        var size = UInt32(MemoryLayout<AudioClassID>.size)
+        let status = AudioObjectGetPropertyData(id, &property, 0, nil, &size, &objectClass)
+        return status == kAudioHardwareBadObjectError || status == kAudioHardwareBadDeviceError
     }
 
     private static func defaultOutputUID() -> String? {
@@ -221,6 +280,66 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
     }
 }
 
+/// Queue-owned resource ledger. A successful earlier step is never repeated;
+/// a failed step retains its handle and every dependent resource. Generic IO
+/// identity makes this exact sequencing testable without Core Audio hardware.
+struct AudioTapResources<Proc> {
+    var tapID = AudioObjectID(kAudioObjectUnknown)
+    var aggregateID = AudioObjectID(kAudioObjectUnknown)
+    var procID: Proc?
+    var needsStopIO = false
+    private(set) var aggregateDestroyRequested = false
+
+    var isEmpty: Bool {
+        tapID == kAudioObjectUnknown && aggregateID == kAudioObjectUnknown && procID == nil
+    }
+
+    mutating func release(stopIO: (AudioObjectID, Proc) -> OSStatus,
+                          destroyIO: (AudioObjectID, Proc) -> OSStatus,
+                          destroyAggregate: (AudioObjectID) -> OSStatus,
+                          aggregateAbsent: (AudioObjectID) -> Bool,
+                          destroyTap: (AudioObjectID) -> OSStatus) -> Bool {
+        if let procID {
+            guard aggregateID != kAudioObjectUnknown else { return false }
+            if needsStopIO {
+                let status = stopIO(aggregateID, procID)
+                // HAL documents this particular error as hardware not running.
+                // Actual IOProc destruction must still succeed separately.
+                guard status == noErr || status == kAudioHardwareNotRunningError else { return false }
+                needsStopIO = false
+            }
+            guard destroyIO(aggregateID, procID) == noErr else { return false }
+            self.procID = nil
+        }
+        if aggregateID != kAudioObjectUnknown {
+            if !aggregateDestroyRequested {
+                guard destroyAggregate(aggregateID) == noErr else { return false }
+                aggregateDestroyRequested = true
+            }
+            guard aggregateAbsent(aggregateID) else { return false }
+            aggregateID = AudioObjectID(kAudioObjectUnknown)
+            aggregateDestroyRequested = false
+        }
+        if tapID != kAudioObjectUnknown {
+            guard destroyTap(tapID) == noErr else { return false }
+            tapID = AudioObjectID(kAudioObjectUnknown)
+        }
+        return isEmpty
+    }
+}
+
+/// One immediate attempt, plus exactly three bounded delayed attempts. A
+/// persistent failure remains quarantined; repeated requests cannot reset it.
+struct AudioTeardownRetryBudget {
+    private var next = 0
+    mutating func nextDelay() -> TimeInterval? {
+        let delays: [TimeInterval] = [0.1, 0.3, 0.9]
+        guard next < delays.count else { return nil }
+        defer { next += 1 }
+        return delays[next]
+    }
+}
+
 /// Pure, hardware-independent privacy gate: a stop is observable immediately
 /// and invalidates all previous asynchronous starts and frame publications.
 final class AudioCaptureGate: @unchecked Sendable {
@@ -244,6 +363,33 @@ final class AudioCaptureGate: @unchecked Sendable {
                 $0.lastSignal = .distantPast
             }
             return $0.generation
+        }
+    }
+
+    struct QueueCommand: Equatable {
+        let pendingStartGeneration: UInt64?
+        let stopPrior: Bool
+    }
+
+    /// A nil result means a stale queued caller; false wanted is a valid
+    /// current stop command. Decide both under the same authoritative lock.
+    func queueCommand(for generation: UInt64, runningGeneration: UInt64?) -> QueueCommand? {
+        state.withLock { current in
+            guard current.generation == generation else { return nil }
+            return QueueCommand(pendingStartGeneration: current.wanted ? generation : nil,
+                                stopPrior: runningGeneration.map { !current.wanted || $0 != generation } ?? false)
+        }
+    }
+
+    /// Failed start may leave an old callback alive. Revoke only the same
+    /// requested generation, preserving a newer visibility request.
+    func revoke(_ generation: UInt64) {
+        state.withLock {
+            guard $0.generation == generation else { return }
+            $0.generation &+= 1
+            $0.wanted = false
+            $0.levels = [Float](repeating: 0, count: AudioBands.count)
+            $0.lastSignal = .distantPast
         }
     }
 

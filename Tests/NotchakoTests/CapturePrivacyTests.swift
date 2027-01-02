@@ -14,11 +14,11 @@ private final class PrivacyMirrorWorker: MirrorCaptureWorker {
     var starts = 0
     var stops = 0
     var startReply: (@Sendable (Bool) -> Void)?
-    var stopReply: (@Sendable () -> Void)?
-    func start(_ done: @escaping @Sendable (Bool) -> Void) { starts += 1; startReply = done }
-    func stop(_ done: @escaping @Sendable () -> Void) { stops += 1; stopReply = done }
+    var stopReply: (@Sendable (Bool) -> Void)?
+    func start(_ done: @escaping @Sendable (Bool) -> Void, onFailure: @escaping @Sendable () -> Void) { starts += 1; startReply = done }
+    func stop(_ done: @escaping @Sendable (Bool) -> Void) { stops += 1; stopReply = done }
     func finishStart() { let reply = startReply; startReply = nil; reply?(true) }
-    func finishStop() { let reply = stopReply; stopReply = nil; reply?() }
+    func finishStop() { let reply = stopReply; stopReply = nil; reply?(true) }
 }
 
 private final class PrivacyAudio: AudioLevelSource, @unchecked Sendable {
@@ -40,9 +40,9 @@ private final class PrivacyAudio: AudioLevelSource, @unchecked Sendable {
         let audio = PrivacyAudio()
         let name = "notchako.tests.capture.\(UUID().uuidString)"
         let store = UserDefaults(suiteName: name)!
+        store.set(false, forKey: "soundsEnabled")
+        store.set(false, forKey: "hapticsEnabled")
         let prefs = Preferences(store: store)
-        prefs.soundsEnabled = false
-        prefs.hapticsEnabled = false
         prefs.showNowPlaying = true
         prefs.visualizerMode = .live
         let shelf = ShelfStore(store: store, folder: FileManager.default.temporaryDirectory.appendingPathComponent(name))
@@ -63,18 +63,28 @@ private final class PrivacyAudio: AudioLevelSource, @unchecked Sendable {
     @Test func blockersOverlapAndFinalHandoffNeverClears() {
         var state = CaptureAvailability()
         #expect(state.isAllowed)
-        #expect(state.setBlocked(true, for: .displaySleep))
-        #expect(!state.setBlocked(true, for: .systemSleep))
-        #expect(!state.setBlocked(true, for: .sessionInactive))
-        #expect(!state.setBlocked(false, for: .displaySleep))
-        #expect(!state.setBlocked(false, for: .systemSleep))
+        let changed0 = state.setBlocked(true, for: .displaySleep)
+        #expect(changed0)
+        let changed1 = state.setBlocked(true, for: .systemSleep)
+        #expect(!changed1)
+        let changed2 = state.setBlocked(true, for: .sessionInactive)
+        #expect(!changed2)
+        let changed3 = state.setBlocked(false, for: .displaySleep)
+        #expect(!changed3)
+        let changed4 = state.setBlocked(false, for: .systemSleep)
+        #expect(!changed4)
         #expect(!state.isAllowed)
-        #expect(state.setBlocked(false, for: .sessionInactive))
+        let changed5 = state.setBlocked(false, for: .sessionInactive)
+        #expect(changed5)
         #expect(state.isAllowed)
-        #expect(state.setBlocked(true, for: .noDisplay))
-        #expect(state.setBlocked(false, for: .noDisplay))
-        #expect(state.setBlocked(true, for: .handoff))
-        #expect(!state.setBlocked(false, for: .handoff))
+        let changed6 = state.setBlocked(true, for: .noDisplay)
+        #expect(changed6)
+        let changed7 = state.setBlocked(false, for: .noDisplay)
+        #expect(changed7)
+        let changed8 = state.setBlocked(true, for: .handoff)
+        #expect(changed8)
+        let changed9 = state.setBlocked(false, for: .handoff)
+        #expect(!changed9)
         #expect(!state.isAllowed)
         #expect(state.blockers == [.handoff])
     }
