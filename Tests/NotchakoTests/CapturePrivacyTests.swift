@@ -14,11 +14,11 @@ private final class PrivacyMirrorWorker: MirrorCaptureWorker {
     var starts = 0
     var stops = 0
     var startReply: (@Sendable (Bool) -> Void)?
-    var stopReply: (@Sendable () -> Void)?
-    func start(_ done: @escaping @Sendable (Bool) -> Void) { starts += 1; startReply = done }
-    func stop(_ done: @escaping @Sendable () -> Void) { stops += 1; stopReply = done }
+    var stopReply: (@Sendable (Bool) -> Void)?
+    func start(_ done: @escaping @Sendable (Bool) -> Void, onFailure: @escaping @Sendable () -> Void) { starts += 1; startReply = done }
+    func stop(_ done: @escaping @Sendable (Bool) -> Void) { stops += 1; stopReply = done }
     func finishStart() { let reply = startReply; startReply = nil; reply?(true) }
-    func finishStop() { let reply = stopReply; stopReply = nil; reply?() }
+    func finishStop() { let reply = stopReply; stopReply = nil; reply?(true) }
 }
 
 private final class PrivacyAudio: AudioLevelSource, @unchecked Sendable {
