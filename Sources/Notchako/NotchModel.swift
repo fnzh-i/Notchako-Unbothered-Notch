@@ -30,7 +30,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
             #if EXTENSION_HOST
             312
             #elseif APPSTORE
-            310
+            344 // fits accurate music/companion disclosure at minimum width
             #else
             292
             #endif
@@ -92,7 +92,10 @@ enum Motion {
 @MainActor
 final class NotchModel {
     let prefs: Preferences
-    let camera = CameraController()
+    let camera: CameraController
+    /// One explicit mirror request, never restored after a privacy interruption.
+    private(set) var mirrorRequest: UUID?
+    @ObservationIgnored private var pendingMirrorStart: UUID?
     #if EXTENSION_HOST
     /// Companion extensions: what they report, and the clients that talk to them.
     let extensions: ExtensionHost
@@ -222,8 +225,71 @@ final class NotchModel {
         #endif
         }
     }
-    var displaySleeping = false {
-        didSet { if displaySleeping && !oldValue { cancelChargingPreview() } }
+    private(set) var captureAvailability = CaptureAvailability()
+    @ObservationIgnored var capturePresentationChanged: ((Bool) -> Void)?
+    var capturePresentationAllowed: Bool { captureAvailability.isAllowed && !isSnapshot }
+    /// Charging presentation uses the same aggregate visibility boundary.
+    /// Its historical setter maps only the display reason for fixture use.
+    var displaySleeping: Bool {
+        get { !captureAvailability.isAllowed }
+        set { setCaptureBlocked(newValue, for: .displaySleep) }
+    }
+
+    func setCaptureBlocked(_ blocked: Bool, for reason: CaptureBlockReason) {
+        guard captureAvailability.setBlocked(blocked, for: reason) else { return }
+        let allowed = captureAvailability.isAllowed
+        if !allowed {
+            // Fence every acquisition before changing presentation or awaiting
+            // a stop callback. In particular, no stale transition may start a
+            // mirror while orderOut/hand-off is still in progress.
+            camera.setCaptureAllowed(false)
+            audioLevels.setActive(false)
+            #if EXTENSION_HOST
+            extensions.setCapturePresentationAllowed(false)
+            #endif
+            if liveMusicSession { nowPlaying.stop() }
+            pendingMirrorStart = nil
+            mirrorRequest = nil
+            openWork?.cancel(); openWork = nil
+            collapseWork?.cancel(); collapseWork = nil
+            cancelChargingPreview()
+            #if NOTCHWHO_EXTENSION
+            notchWhoHold?.cancel(); notchWhoHold = nil
+            if case .notchWho = peekKind {
+                peekUntil = nil
+                deferredBatteryPeek = nil
+                notchWhoPeekWidth = 0
+                peekKind = .charging
+            }
+            #endif
+            // No camera or expanded private content is restored on wake.
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                if state == .expanded { state = isPeeking ? .peek : .collapsed }
+                if state == .peek && !isPeeking { state = .collapsed }
+                page = .home
+                tinyMirrorLive = false
+                isEditing = false
+                isTyping = false
+                isHovering = false
+                dropTargeted = false
+                draggingOut = false
+            }
+            #if NOTCHWHO_EXTENSION
+            updateCameraLease()
+            #endif
+            releaseKeyboard?()
+            capturePresentationChanged?(false)
+        } else {
+            camera.setCaptureAllowed(!isSnapshot)
+            #if EXTENSION_HOST
+            extensions.setCapturePresentationAllowed(!isSnapshot)
+            #endif
+            capturePresentationChanged?(true)
+            if liveMusicSession && prefs.showNowPlaying { nowPlaying.start() }
+            updateAudioTap()
+        }
     }
     @ObservationIgnored private var milestones = ChargingMilestones()
     @ObservationIgnored private var completionDelivered = false
@@ -234,6 +300,7 @@ final class NotchModel {
     /// The closed notch grows small "wings": album art left, bars right.
     private(set) var musicActive = false
     @ObservationIgnored private var visibleBars = 0
+    @ObservationIgnored private var liveMusicSession = false
 
     // NotchWho holds its own phase/result deadline; battery alerts use the
     // monotonic record below and a token for stale timer cancellation.
@@ -251,19 +318,22 @@ final class NotchModel {
     @ObservationIgnored private var chargingPreviewFinishWork: DispatchWorkItem?
 
     #if EXTENSION_HOST
-    init(prefs: Preferences, shelf: ShelfStore? = nil, layouts: LayoutStore? = nil, extensions: ExtensionHost? = nil) {
+    init(prefs: Preferences, shelf: ShelfStore? = nil, layouts: LayoutStore? = nil, extensions: ExtensionHost? = nil,
+         camera: CameraController? = nil, audioLevels: (any AudioLevelSource)? = nil) {
         self.prefs = prefs
+        self.camera = camera ?? CameraController()
         self.shelf = shelf ?? ShelfStore()
         self.layouts = layouts ?? LayoutStore()
         let extensions = extensions ?? .shared
         self.extensions = extensions
-        audioLevels = extensions.liveAudio
+        self.audioLevels = audioLevels ?? extensions.liveAudio
         nowPlaying = NowPlayingController(source: Self.nowPlayingSource(extensions: extensions))
         #if NOTCHWHO_EXTENSION
         // The companion must not hold the camera while the mirror uses it.
-        camera.onUseChange = { [weak self] _ in self?.updateCameraLease() }
+        self.camera.onUseChange = { [weak self] _ in self?.updateCameraLease() }
         extensions.notchWho.onPhaseChange = { [weak self] phase in self?.notchWhoPhaseChanged(phase) }
         #endif
+        extensions.onCapturePresentationChange = { [weak self] _ in self?.updateAudioTap() }
     }
 
     /// Where now playing comes from in builds that talk to companions. Direct
@@ -278,11 +348,13 @@ final class NotchModel {
         #endif
     }
     #else
-    init(prefs: Preferences, shelf: ShelfStore? = nil, layouts: LayoutStore? = nil) {
+    init(prefs: Preferences, shelf: ShelfStore? = nil, layouts: LayoutStore? = nil,
+         camera: CameraController? = nil, audioLevels: (any AudioLevelSource)? = nil) {
         self.prefs = prefs
+        self.camera = camera ?? CameraController()
         self.shelf = shelf ?? ShelfStore()
         self.layouts = layouts ?? LayoutStore()
-        audioLevels = AudioLevelTap()
+        self.audioLevels = audioLevels ?? AudioLevelTap()
         nowPlaying = NowPlayingController()
     }
     #endif
@@ -451,8 +523,9 @@ final class NotchModel {
     /// Applies a change with a spring AND kicks off the liquid wobble.
     private func morph(_ animation: Animation, _ change: () -> Void) {
         let old = size
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let reduceMotion = displaySleeping || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         withAnimation(reduceMotion ? nil : animation) { change() }
+        guard !displaySleeping else { return }
         let new = size
         let dh = new.height - old.height
         let dw = new.width - old.width
@@ -467,6 +540,7 @@ final class NotchModel {
     // MARK: Hover
 
     func hoverBegan() {
+        guard captureAvailability.isAllowed else { return }
         isHovering = true
         if chargingPreviewGeneration != nil {
             cancelChargingPreview()
@@ -492,6 +566,7 @@ final class NotchModel {
     func hoverEnded() {
         isHovering = false
         openWork?.cancel(); openWork = nil
+        guard captureAvailability.isAllowed else { return }
         if draggingOut { return }       // closes after you drop it somewhere
         // Settings, arranging and typing stay open until you click elsewhere.
         guard state == .expanded, !isSticky, collapseWork == nil else { return }
@@ -502,15 +577,17 @@ final class NotchModel {
     /// you open it): a soft tick, then a firmer one. Mac haptics only play
     /// through a Force Touch trackpad while a finger is resting on it.
     func launchHaptic() {
-        guard prefs.hapticsEnabled else { return }
+        guard capturePresentationAllowed, prefs.hapticsEnabled else { return }
         let haptics = NSHapticFeedbackManager.defaultPerformer
         haptics.perform(.alignment, performanceTime: .now)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
+            guard self?.capturePresentationAllowed == true else { return }
             haptics.perform(.levelChange, performanceTime: .now)
         }
     }
 
     private func expand() {
+        guard captureAvailability.isAllowed else { return }
         cancelChargingPreview()
         Sounds.play(.hover)
         if prefs.hapticsEnabled {
@@ -522,6 +599,7 @@ final class NotchModel {
 
     private func collapseNow() {
         collapseWork?.cancel(); collapseWork = nil
+        closeMirrorCapture()
         morph(closeAnimation) {
             state = isPeeking ? .peek : .collapsed
             page = .home
@@ -547,9 +625,76 @@ final class NotchModel {
     /// Size of the live mirror tile on the home page.
     static let mirrorTileSize: CGFloat = 150
 
+    /// An explicit click creates a request; merely mounting a SwiftUI view
+    /// does not. The actual preview can consume only this one matching token.
+    var canOpenMirror: Bool {
+        if isSnapshot { return true }
+        guard capturePresentationAllowed, prefs.showCameraButton, !camera.hasCaptureLease else { return false }
+        #if NOTCHWHO_EXTENSION
+        return extensions.notchWho.canHostAcquireCamera
+        #else
+        return true
+        #endif
+    }
+
+    private func requestMirrorCapture() -> Bool {
+        guard !isSnapshot, canOpenMirror else { return false }
+        let request = UUID()
+        mirrorRequest = request
+        pendingMirrorStart = request
+        return true
+    }
+
+    private func closeMirrorCapture() {
+        let hadRequest = mirrorRequest != nil || camera.hasCaptureLease
+        pendingMirrorStart = nil
+        mirrorRequest = nil
+        if hadRequest { camera.stop() }
+        #if NOTCHWHO_EXTENSION
+        updateCameraLease()
+        #endif
+    }
+
+    func mirrorPresentationAppeared(request: UUID?, tiny: Bool) {
+        guard capturePresentationAllowed, let request, request == mirrorRequest,
+              request == pendingMirrorStart, state == .expanded, prefs.showCameraButton,
+              (tiny ? (page == .home && tinyMirrorLive && prefs.mirrorStyle == .tiny)
+                    : (page == .mirror && prefs.mirrorStyle == .full)) else { return }
+        #if NOTCHWHO_EXTENSION
+        guard extensions.notchWho.hostReservationCanStart else {
+            mirrorPresentationDisappeared(request: request)
+            return
+        }
+        #endif
+        pendingMirrorStart = nil
+        camera.start()
+    }
+
+    func mirrorPresentationDisappeared(request: UUID?) {
+        guard let request, request == mirrorRequest else { return }
+        closeMirrorCapture()
+        tinyMirrorLive = false
+        if page == .mirror { page = .home }
+    }
+
+    /// If settings remove the camera button or switch styles, close the
+    /// existing preview instead of remounting it as a new acquisition.
+    func mirrorPreferencesChanged() {
+        guard !prefs.showCameraButton || (tinyMirrorLive && prefs.mirrorStyle != .tiny)
+                || (page == .mirror && prefs.mirrorStyle != .full) else { return }
+        closeMirrorCapture()
+        tinyMirrorLive = false
+        if page == .mirror { page = .home }
+    }
+
     /// Opens or closes the tiny mirror; the notch grows or shrinks to fit it.
     func setMirrorOpen(_ open: Bool) {
         guard open != tinyMirrorLive else { return }
+        if open {
+            guard isSnapshot || requestMirrorCapture() else { return }
+        } else {
+            closeMirrorCapture()
+        }
         morph(open ? openAnimation : closeAnimation) { tinyMirrorLive = open }
         #if NOTCHWHO_EXTENSION
         updateCameraLease()
@@ -557,6 +702,16 @@ final class NotchModel {
     }
 
     func show(_ page: ExpandedPage) {
+        guard captureAvailability.isAllowed else { return }
+        if page == .mirror && self.page != .mirror {
+            if tinyMirrorLive {
+                closeMirrorCapture()
+                tinyMirrorLive = false
+            }
+            guard isSnapshot || requestMirrorCapture() else { return }
+        } else if (self.page == .mirror && page != .mirror) || (tinyMirrorLive && page != .home) {
+            closeMirrorCapture()
+        }
         cancelChargingPreview()
         morph(openAnimation) {
             self.page = page
@@ -574,12 +729,14 @@ final class NotchModel {
 
     /// A file drag reached the notch: open straight into the shelf.
     func fileDragEntered() {
+        guard captureAvailability.isAllowed else { return }
         hoverBegan()
         if page != .shelf { show(.shelf) }
     }
 
     /// Something was dropped anywhere on the open notch.
     func dropped(_ providers: [NSItemProvider]) -> Bool {
+        guard captureAvailability.isAllowed else { return false }
         let ok = shelf.handleDrop(providers)
         if ok && page != .shelf { show(.shelf) }
         return ok
@@ -809,7 +966,7 @@ final class NotchModel {
         // Skip the longer liquid rebound for the small notification; retain
         // the app's original spring for utility hover and unrelated activity.
         let old = size
-        let reduceMotion = isSnapshot || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let reduceMotion = isSnapshot || displaySleeping || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         withAnimation(reduceMotion ? nil : Self.chargingTransition) { change() }
         if size != old { chargingGeometryChanged?() }
     }
@@ -1009,8 +1166,9 @@ final class NotchModel {
     // MARK: Music
 
     func startMusic() {
+        liveMusicSession = true
         nowPlaying.onChange = { [weak self] in self?.musicChanged() }
-        if prefs.showNowPlaying { nowPlaying.start() }
+        if capturePresentationAllowed && prefs.showNowPlaying { nowPlaying.start() }
     }
 
     /// Dev tools: fake music for snapshots.
@@ -1022,7 +1180,8 @@ final class NotchModel {
     /// Settings → Music → "Show now playing".
     func setNowPlayingEnabled(_ on: Bool) {
         if prefs.showNowPlaying != on { prefs.showNowPlaying = on }
-        on ? nowPlaying.start() : nowPlaying.stop()
+        if on && liveMusicSession && capturePresentationAllowed { nowPlaying.start() }
+        else { nowPlaying.stop() }
         musicChanged()
     }
 
@@ -1068,6 +1227,7 @@ final class NotchModel {
 
     /// Bar heights for right now: real audio when possible, else a gentle animation.
     func visualizerLevels(at date: Date) -> [Float] {
+        guard captureAvailability.isAllowed else { return [Float](repeating: 0, count: AudioBands.count) }
         if !isSnapshot && prefs.visualizerMode == .live {
             let snap = audioLevels.snapshot()
             if snap.live { return snap.levels }
@@ -1081,7 +1241,12 @@ final class NotchModel {
     /// Live levels are only asked for while bars are on screen and music plays.
     private func updateAudioTap() {
         let playing = prefs.showNowPlaying && (nowPlaying.info?.playing ?? false)
-        audioLevels.setActive(!isSnapshot && visibleBars > 0 && playing && prefs.visualizerMode == .live)
+        #if EXTENSION_HOST
+        let extensionAllowed = extensions.capturePresentationAllowed
+        #else
+        let extensionAllowed = true
+        #endif
+        audioLevels.setActive(capturePresentationAllowed && extensionAllowed && visibleBars > 0 && playing && prefs.visualizerMode == .live)
     }
 
     func showPeek(_ kind: PeekKind) {
@@ -1116,7 +1281,7 @@ final class NotchModel {
 extension NotchModel {
     /// The mirror is open, opening, or about to open: the camera is Notchako's.
     var mirrorUsesCamera: Bool {
-        camera.status == .starting || camera.status == .running || tinyMirrorLive || page == .mirror
+        mirrorRequest != nil || camera.hasCaptureLease
     }
 
     /// Tells NotchWho when the mirror takes the camera and when it gives it back.
@@ -1141,6 +1306,7 @@ extension NotchModel {
 
     /// Event-driven: called by the NotchWho client on every phase change (no polling).
     func notchWhoPhaseChanged(_ phase: NotchWhoPhase) {
+        guard captureAvailability.isAllowed else { return }
         guard phase != .idle else {
             // A result still on screen finishes its hold; a cancelled session contracts now.
             if notchWhoHold == nil { endNotchWhoPeek() }

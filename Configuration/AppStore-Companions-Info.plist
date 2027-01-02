@@ -31,13 +31,13 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Notchako shows the song playing in Apple Music or Spotify and lets you play, pause and skip from the notch. Nothing else is read or sent anywhere.</string>
+	<string>Notchako reads track and playback details from Apple Music or Spotify and lets you play, pause and skip from the notch. Spotify cover art may be requested over HTTPS.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Notchako shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
+	<string>Notchako reads upcoming calendar events locally to show them in the notch. Selecting an event opens Calendar.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>Notchako shows your upcoming events in the notch's calendar widget. Nothing leaves your Mac.</string>
+	<string>Notchako reads upcoming calendar events locally to show them in the notch. Selecting an event opens Calendar.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Notchako uses your camera only to show a live mirror in the notch. Nothing is recorded or saved.</string>
+	<string>Notchako uses your camera to show a live mirror in the notch. It does not record or save photos or video.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Evert Matthew Matias</string>
 </dict>
