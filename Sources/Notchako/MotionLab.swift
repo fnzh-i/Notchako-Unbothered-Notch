@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SwiftUI
 import FluidMotion
@@ -9,19 +10,39 @@ import FluidMotion
 
 @MainActor
 enum DevTools {
+    /// Parse before constructing the live model. Recognized malformed
+    /// developer commands must fail closed, never start the regular app.
+    enum Request: Equatable {
+        case chargingLab, motionLab, snapshot(String), storeScreenshots(String), invalid
+    }
+
+    static func request(in args: [String]) -> Request? {
+        let flags = ["--charging-lab", "--motion-lab", "--snapshot", "--store-screenshots"]
+        guard let index = args.firstIndex(where: { flags.contains($0) }) else { return nil }
+        guard args.filter({ flags.contains($0) }).count == 1 else { return .invalid }
+        switch args[index] {
+        case "--charging-lab": return .chargingLab
+        case "--motion-lab": return .motionLab
+        case "--snapshot", "--store-screenshots":
+            guard index + 1 < args.count, !args[index + 1].isEmpty,
+                  !args[index + 1].hasPrefix("--") else { return .invalid }
+            return args[index] == "--snapshot" ? .snapshot(args[index + 1]) : .storeScreenshots(args[index + 1])
+        default: return .invalid
+        }
+    }
+
     static func runIfRequested() -> Bool {
-        let args = CommandLine.arguments
-        if args.contains("--charging-lab") { ChargingLab.open(); return true }
-        if args.contains("--motion-lab") { openLab(); return true }
-        if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
-            snapshot(to: URL(fileURLWithPath: args[i + 1]))
-            exit(0)
+        guard let command = request(in: Array(CommandLine.arguments.dropFirst())) else { return false }
+        switch command {
+        case .chargingLab: ChargingLab.open()
+        case .motionLab: openLab()
+        case .snapshot(let path): snapshot(to: URL(fileURLWithPath: path)); exit(0)
+        case .storeScreenshots(let path): StoreShots.render(to: URL(fileURLWithPath: path)); exit(0)
+        case .invalid:
+            FileHandle.standardError.write(Data("Invalid developer command or missing output folder.\n".utf8))
+            exit(2)
         }
-        if let i = args.firstIndex(of: "--store-screenshots"), i + 1 < args.count {
-            StoreShots.render(to: URL(fileURLWithPath: args[i + 1]))
-            exit(0)
-        }
-        return false
+        return true
     }
 
     private static var labWindow: NSWindow?
@@ -118,14 +139,55 @@ enum DevTools {
         print("wrote \(name).png")
     }
 
-    /// A clean layout store, so snapshots never show your real widgets.
+    // Every fixture owns a unique preference domain and shelf directory.
+    // Nothing references live app files or the live extension host.
+    private static var fixtureDomains: [(UserDefaults, String)] = []
+    private static var fixtureFolders: [URL] = []
+
+    static func fixtureDefaults(_ label: String) -> UserDefaults {
+        let suite = "notchako.fixture.\(label).\(UUID().uuidString)"
+        let store = UserDefaults(suiteName: suite)!
+        fixtureDomains.append((store, suite))
+        return store
+    }
+
+    static func fixtureShelf(store: UserDefaults) -> ShelfStore {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("notchako-fixture-shelf-\(UUID().uuidString)", isDirectory: true)
+        fixtureFolders.append(folder)
+        return ShelfStore(store: store, folder: folder, keepsTemporaryFiles: false)
+    }
+
     static func freshLayouts() -> LayoutStore {
-        let d = UserDefaults(suiteName: "notchako.snapshot.layouts")!
-        d.removePersistentDomain(forName: "notchako.snapshot.layouts")
-        return LayoutStore(store: d)
+        LayoutStore(store: fixtureDefaults("layouts"))
+    }
+
+    static func fixtureModel(_ label: String, shelf: ShelfStore? = nil) -> NotchModel {
+        let store = fixtureDefaults(label)
+        let isolatedShelf = shelf ?? fixtureShelf(store: store)
+        #if EXTENSION_HOST
+        let host = ExtensionHost(backend: InertExtensionBackend(),
+                                 preferences: ExtensionPreferenceStore(defaults: store),
+                                 reveal: { _ in }, openURL: { _ in })
+        let model = NotchModel(prefs: Preferences(store: store), shelf: isolatedShelf,
+                               layouts: freshLayouts(), extensions: host)
+        #else
+        let model = NotchModel(prefs: Preferences(store: store), shelf: isolatedShelf,
+                               layouts: freshLayouts())
+        #endif
+        model.isSnapshot = true
+        return model
+    }
+
+    static func clearFixtures() {
+        for (store, suite) in fixtureDomains { store.removePersistentDomain(forName: suite) }
+        for folder in fixtureFolders { try? FileManager.default.removeItem(at: folder) }
+        fixtureDomains.removeAll()
+        fixtureFolders.removeAll()
     }
 
     private static func snapshot(to dir: URL) {
+        defer { clearFixtures() }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let font = Font.system(size: 56, weight: .semibold, design: .rounded)
         let frames: [(String, AnyView)] = [
@@ -160,7 +222,7 @@ enum DevTools {
         }
 
         // Home page with the top-strip controls, on a black notch.
-        let home = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchako.snapshot.home")!), layouts: freshLayouts())
+        let home = fixtureModel("home")
         home.isSnapshot = true
         home.notchSize = CGSize(width: 200, height: 34)
         home.state = .expanded
@@ -177,11 +239,7 @@ enum DevTools {
         }.foregroundStyle(.white).padding(30).background(.black), "mirror_icons", to: dir)
 
         // Shelf: empty, and with a few things on it.
-        let shelfDir = dir.appendingPathComponent("shelf-demo")
-        try? FileManager.default.createDirectory(at: shelfDir, withIntermediateDirectories: true)
-        let shelfModel = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchako.snapshot.shelf")!),
-                                    shelf: ShelfStore(store: UserDefaults(suiteName: "notchako.snapshot.shelf")!,
-                                                      folder: shelfDir), layouts: freshLayouts())
+        let shelfModel = fixtureModel("shelf")
         shelfModel.isSnapshot = true
         shelfModel.shelf.clear()
         shelfModel.state = .expanded
@@ -200,7 +258,7 @@ enum DevTools {
         shelfModel.shelf.clear()
 
         // Music: player on the home page, and the "wings" while closed.
-        let music = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchako.snapshot.music")!), layouts: freshLayouts())
+        let music = fixtureModel("music")
         music.isSnapshot = true
         music.startMusicPreview(NowPlayingInfo(
             title: "Midnight Drive", artist: "The Notchakos", album: "Demo", bundleID: "com.apple.Music",
@@ -216,8 +274,7 @@ enum DevTools {
         music.prefs.resetToDefaults()
 
         // Widgets: each profile, every clock style, and edit mode.
-        let board = NotchModel(prefs: Preferences(store: UserDefaults(suiteName: "notchako.snapshot.widgets")!),
-                               layouts: freshLayouts())
+        let board = fixtureModel("widgets")
         board.isSnapshot = true
         board.notchSize = CGSize(width: 200, height: 34)
         board.state = .expanded
@@ -259,24 +316,10 @@ enum DevTools {
 
         // Settings snapshots use a private demo store and an inert extension
         // backend, never the running app's settings, shelf or companions.
-        let settingsSuite = "notchako.snapshot.settings.\(UUID().uuidString)"
-        let settingsStore = UserDefaults(suiteName: settingsSuite)!
-        let settingsShelf = ShelfStore(store: settingsStore,
-                                      folder: FileManager.default.temporaryDirectory.appendingPathComponent(settingsSuite))
-        #if EXTENSION_HOST
-        let settingsHost = ExtensionHost(backend: InertExtensionBackend(),
-                                         preferences: ExtensionPreferenceStore(defaults: settingsStore),
-                                         reveal: { _ in }, openURL: { _ in })
-        let settingsModel = NotchModel(prefs: Preferences(store: settingsStore), shelf: settingsShelf,
-                                       layouts: LayoutStore(store: settingsStore), extensions: settingsHost)
-        #else
-        let settingsModel = NotchModel(prefs: Preferences(store: settingsStore), shelf: settingsShelf,
-                                       layouts: LayoutStore(store: settingsStore))
-        #endif
+        let settingsModel = fixtureModel("settings")
         settingsModel.isSnapshot = true
         settingsModel.state = .expanded
         settingsModel.page = .settings
-        defer { settingsStore.removePersistentDomain(forName: settingsSuite) }
         saveHosted("settings_in_notch", to: dir, size: CGSize(width: 760, height: 460)) { size in
             NotchView(model: settingsModel).frame(width: size.width, height: size.height)
                 .background(Color(white: 0.3))
@@ -359,3 +402,4 @@ private struct MotionLabView: View {
         .fluidMotion({ var c = FluidMotionConfig.standard; c.typography = rounded ? .roundedHeavy : .inherit; return c }())
     }
 }
+#endif

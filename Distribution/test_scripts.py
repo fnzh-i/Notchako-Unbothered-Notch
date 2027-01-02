@@ -54,13 +54,19 @@ def text_files():
 
 def run_script(name, *args, **env):
     environment = {key: value for key, value in os.environ.items()
-                   if key not in SIGNING_VARIABLES | {"NOTCHAKO_EXTENSIONKIT_URL"}}
+                   if key not in SIGNING_VARIABLES | {"NOTCHAKO_EXTENSIONKIT_URL", "NOTCHAKO_EXTENSIONKIT_REVISION", "NOTCHAKO_EXTENSIONKIT_PATH"}}
     # A case that gets past the option checks by mistake stops at the missing SDK
     # (status 1) and, should it get further, writes into a throwaway folder.
     with tempfile.TemporaryDirectory(prefix="notchako-script-tests-") as directory:
         scratch = Path(directory)
         environment["NOTCHAKO_EXTENSIONKIT_PATH"] = str(scratch / "no-sdk")
         environment["NOTCHAKO_BUILD_ROOT"] = str(scratch / "build")
+        # A successful preflight can now reach the reviewed default SDK. Do
+        # not compile or sign in an argument test: intercept the first build.
+        stub = scratch / "swift"
+        stub.write_text('#!/bin/sh\nprintf "synthetic swift build boundary\\n" >&2\nexit 71\n')
+        stub.chmod(0o755)
+        environment["PATH"] = str(scratch) + os.pathsep + os.environ.get("PATH", "")
         environment.update(env)
         return subprocess.run(["bash", str(SCRIPTS / name), *args], cwd=ROOT, env=environment,
                               capture_output=True, text=True, timeout=60)
@@ -357,15 +363,43 @@ class CompanionsScriptArgumentTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("TEAM_ID", result.stderr)
 
-    def test_valid_identities_get_past_the_option_checks(self):
-        # They stop at the missing SDK that run_script points to, before building.
+    def test_valid_identities_use_the_reviewed_default(self):
+        # Synthetic swift stub proves the preflight reached compilation, not
+        # that the fixture identity is a real certificate or signing occurred.
         for identity, team in [("Apple Distribution: Example (ABCDE12345)", None),
-                               ("3rd Party Mac Developer Application: Example (ABCDE12345)", "ABCDE12345"),
+                               ("3rd Party Mac Developer Application: Example (ABCDE12345)", None),
                                ("Apple Development: Example (PERSONAL01)", "ABCDE12345"), ("-", None)]:
             with self.subTest(identity=identity):
-                result = self.companions(identity, team=team)
-                self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn("NotchakoExtensionKit not found", result.stderr)
+                env = {"APPSTORE_COMPANIONS_SIGN_IDENTITY": identity, "NOTCHAKO_EXTENSIONKIT_PATH": ""}
+                if team: env["TEAM_ID"] = team
+                result = run_script("appstore-companions.sh", **env)
+                self.assertEqual(result.returncode, 71, result.stderr)
+                self.assertIn("synthetic swift build boundary", result.stderr)
+
+    def test_sdk_overrides_are_explicit_and_signed_only_at_reviewed_pin(self):
+        canonical = "https://github.com/fnzh-i/Notchako-Extensions.git"
+        pin = "c4f044518268cef392fada0f763744e52a8ef535"
+        for script, identity in [("direct.sh", {"DIRECT_SIGN_IDENTITY": "Developer ID Application: Example (ABCDE12345)"}),
+                                 ("appstore-companions.sh", {"APPSTORE_COMPANIONS_SIGN_IDENTITY": "Apple Distribution: Example (ABCDE12345)"})]:
+            with self.subTest(script=script):
+                # No explicit local path or remote override: reviewed default.
+                result = run_script(script, NOTCHAKO_EXTENSIONKIT_PATH="", **identity)
+                self.assertEqual(result.returncode, 71, result.stderr)
+                self.assertEqual(run_script(script, **identity).returncode, 2)
+                result = run_script(script, NOTCHAKO_EXTENSIONKIT_PATH="", NOTCHAKO_EXTENSIONKIT_URL=canonical,
+                                    NOTCHAKO_EXTENSIONKIT_REVISION=pin, **identity)
+                self.assertEqual(result.returncode, 71, result.stderr)
+                for revision in ["main", "0" * 40]:
+                    self.assertEqual(run_script(script, NOTCHAKO_EXTENSIONKIT_PATH="", NOTCHAKO_EXTENSIONKIT_URL=canonical,
+                                                NOTCHAKO_EXTENSIONKIT_REVISION=revision, **identity).returncode, 2)
+                self.assertEqual(run_script(script, NOTCHAKO_EXTENSIONKIT_URL=canonical,
+                                            NOTCHAKO_EXTENSIONKIT_REVISION=pin).returncode, 2)
+                self.assertEqual(run_script(script, NOTCHAKO_EXTENSIONKIT_PATH="", NOTCHAKO_EXTENSIONKIT_URL=canonical).returncode, 2)
+                self.assertEqual(run_script(script).returncode, 1)
+                # An arbitrary full canonical revision is allowed ad-hoc only.
+                result = run_script(script, NOTCHAKO_EXTENSIONKIT_PATH="", NOTCHAKO_EXTENSIONKIT_URL=canonical,
+                                    NOTCHAKO_EXTENSIONKIT_REVISION="0" * 40)
+                self.assertEqual(result.returncode, 71, result.stderr)
 
 
 def tool(name):
@@ -398,6 +432,8 @@ class VerifierTests(unittest.TestCase):
             bundled = plist(info); bundled.update(bundled_overrides)
             (app / "Contents/Info.plist").write_bytes(plistlib.dumps(bundled))
         shutil.copy(ROOT / privacy, app / "Contents/Resources/PrivacyInfo.xcprivacy")
+        subprocess.run(["python3", str(ROOT / "Distribution/notices.py"), "copy", edition,
+                        "disabled", str(app / "Contents/Resources")], check=True)
         main = self.folder / f"{edition}.c"
         main.write_text(source)
         subprocess.run(["xcrun", "clang", "-mmacosx-version-min=15.0", "-o", str(app / "Contents/MacOS/Notchako"),

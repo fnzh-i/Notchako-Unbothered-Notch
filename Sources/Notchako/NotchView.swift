@@ -361,8 +361,8 @@ private struct MirrorBlob: View {
                     .transition(.asymmetric(
                         insertion: .opacity.animation(.easeOut(duration: 0.25).delay(0.18)),
                         removal: .opacity.animation(.easeOut(duration: 0.08))))
-                    .onAppear { camera.start() }
-                    .onDisappear { camera.stop() }
+                    .onAppear { if !model.isSnapshot { camera.start() } }
+                    .onDisappear { if !model.isSnapshot { camera.stop() } }
                 } else {
                     MirrorGlyph(size: 16)
                         .foregroundStyle(.white.opacity(0.9))
@@ -449,8 +449,8 @@ private struct MirrorView: View {
         .padding(.horizontal, 14)
         .padding(.top, 6)
         .padding(.bottom, 14)
-        .onAppear { camera.start() }
-        .onDisappear { camera.stop() }   // camera light goes off as soon as you leave
+        .onAppear { if !model.isSnapshot { camera.start() } }
+        .onDisappear { if !model.isSnapshot { camera.stop() } }   // camera light goes off as soon as you leave
     }
 
     private func message(_ text: String, button: String?, action: @escaping () -> Void) -> some View {
