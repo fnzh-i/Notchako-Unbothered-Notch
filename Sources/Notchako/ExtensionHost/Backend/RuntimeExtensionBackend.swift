@@ -304,6 +304,17 @@ final class RuntimeExtensionBackend: ExtensionHostBackend {
         return true
     }
 
+    @discardableResult
+    func sendConnected(_ command: ExtensionCommand, to id: ExtensionIdentifier) -> Bool {
+        guard isStarted, transportAllowed, environment.canVerify, preferences[id] == .enabled,
+              let entry = entries[id], entry.streamLive, let connection = entry.connection,
+              connection.currentEnd == nil else { return false }
+        do {
+            try connection.send(command, replaceable: false)
+            return true
+        } catch { return false }
+    }
+
     func open(_ id: ExtensionIdentifier, settings: Bool) {
         guard isStarted, transportAllowed, environment.canVerify, let entry = entries[id] else { return }
         noteUserAction(for: id)

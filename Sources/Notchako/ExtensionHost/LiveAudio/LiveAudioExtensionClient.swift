@@ -170,17 +170,25 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     }
 
     func send(_ command: PlayerCommand, current: NowPlayingInfo?) {
-        guard presentationAllowed else { return }
-        if case .seek(let seconds) = command, NowPlayingTiming.position(seconds) == nil { return }
-        let playback: PlaybackCommand = switch command {
-        case .togglePlayPause: PlaybackCommand(action: .togglePlayPause)
-        case .next: PlaybackCommand(action: .next)
-        case .previous: PlaybackCommand(action: .previous)
-        case .seek(let seconds): PlaybackCommand(action: .seek, position: seconds.isFinite ? max(seconds, 0) : 0)
-        case .shuffle(let on): PlaybackCommand(action: .shuffle, enabled: on)
-        case .repeatMode(let mode): PlaybackCommand(action: .repeatMode, mode: mode)
+        guard presentationAllowed, nowPlayingWanted, isConnected,
+              let actual = info, let current, current.sameTrack(as: actual) else { return }
+        let playback: PlaybackCommand
+        switch command {
+        case .togglePlayPause: playback = PlaybackCommand(action: .togglePlayPause)
+        case .next: playback = PlaybackCommand(action: .next)
+        case .previous: playback = PlaybackCommand(action: .previous)
+        case .seek(let seconds):
+            guard let value = NowPlayingTiming.position(seconds) else { return }
+            playback = PlaybackCommand(action: .seek, position: min(value, actual.playableDuration ?? value))
+        case .shuffle(let on): playback = PlaybackCommand(action: .shuffle, enabled: on)
+        case .repeatMode(let mode):
+            guard (1...3).contains(mode) else { return }
+            playback = PlaybackCommand(action: .repeatMode, mode: mode)
         }
-        channel.send(playback)
+        // The protocol has no per-command playback acknowledgement. Accepting
+        // this local write is not proof it changed the player; only observed
+        // metadata updates change displayed player state.
+        channel.sendConnected(playback)
     }
     #endif
 
@@ -265,8 +273,9 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     /// The host's activity coordinator gained or lost this companion's
     /// visualization activity (begun, ended, expired or dropped on disconnect).
     func visualizationChanged(_ active: Bool) {
+        let connected = isConnected
         shared.withLock { state in
-            if active && state.presentationAllowed && state.wanted && isConnected {
+            if active && state.presentationAllowed && state.wanted && connected {
                 state.visualizing = true
             } else {
                 state.zero()

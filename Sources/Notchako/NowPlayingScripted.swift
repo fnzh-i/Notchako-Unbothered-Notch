@@ -1,5 +1,7 @@
 import AppKit
 import CoreServices
+import ImageIO
+import UniformTypeIdentifiers
 
 /// A music app Notchako can talk to with Apple Events (AppleScript), the
 /// public, sandbox-friendly way. Used by the Mac App Store build.
@@ -45,14 +47,14 @@ enum ScriptedPlayer: CaseIterable, Sendable {
                     & (repeating as text) & s & (id of t) & s & (artwork url of t)
                 """
         }
-        return wrap("set s to character id 31\n" + body, fallback: "return \"\"")
+        return wrap("set s to character id 31\n" + body)
     }
 
     /// Music hands over the artwork bytes; Spotify gives a URL instead (see `parse`).
     var artworkScript: String? {
         switch self {
         case .music:
-            wrap("return raw data of artwork 1 of current track", fallback: "return missing value")
+            wrap("set t to current track\nreturn {persistent ID of t, raw data of artwork 1 of t}")
         case .spotify:
             nil
         }
@@ -74,19 +76,17 @@ enum ScriptedPlayer: CaseIterable, Sendable {
                 line = "set repeating to \(mode != 1)"
             }
         }
-        return wrap(line, fallback: "return")
+        return wrap(line)
     }
 
-    /// Wraps a script so a busy app can't freeze the notch, and errors stay quiet.
-    private func wrap(_ body: String, fallback: String) -> String {
+    /// Timeout each Apple Event. Errors propagate to the worker; a failed
+    /// reading is distinct from the explicit empty "stopped" response.
+    private func wrap(_ body: String) -> String {
         """
+        if application id "\(bundleID)" is not running then return missing value
         tell application id "\(bundleID)"
             with timeout of 2 seconds
-                try
-                    \(body.replacingOccurrences(of: "\n", with: "\n            "))
-                on error
-                    \(fallback)
-                end try
+                \(body.replacingOccurrences(of: "\n", with: "\n        "))
             end timeout
         end tell
         """
@@ -101,7 +101,7 @@ enum ScriptedPlayer: CaseIterable, Sendable {
     func parse(_ output: String, at now: Date = .now) -> ScriptedTrack? {
         let f = output.split(separator: Self.separator, omittingEmptySubsequences: false).map(String.init)
         let expected = self == .music ? 9 : 10
-        guard f.count >= expected, !f[0].isEmpty else { return nil }
+        guard f.count == expected, !f[0].isEmpty, ["playing", "paused"].contains(f[3]) else { return nil }
         func seconds(_ text: String) -> Double? {
             Double(text.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces))
         }
@@ -112,6 +112,7 @@ enum ScriptedPlayer: CaseIterable, Sendable {
         } else {
             repeatMode = f[7] == "true" ? 3 : 1
         }
+        let trackID = f[8].isEmpty ? [f[0], f[1], f[2]].joined(separator: "\u{1F}") : f[8]
         let info = NowPlayingInfo(
             title: f[0],
             artist: f[1],
@@ -125,10 +126,10 @@ enum ScriptedPlayer: CaseIterable, Sendable {
             timestamp: now,
             shuffleMode: shuffle ? 3 : 1,
             repeatMode: repeatMode,
-            supportedCommands: [6, 7]
+            supportedCommands: [6, 7], sourceTrackID: f[8].isEmpty ? nil : trackID
         )
-        let artworkURL = self == .spotify ? URL(string: f[9]).flatMap { $0.scheme == "https" ? $0 : nil } : nil
-        return ScriptedTrack(info: info, trackID: f[8].isEmpty ? f[0] + f[1] : f[8], artworkURL: artworkURL)
+        let artworkURL = self == .spotify ? URL(string: f[9]).flatMap { ScriptedArtworkPolicy.allows($0) ? $0 : nil } : nil
+        return ScriptedTrack(info: info, trackID: trackID, artworkURL: artworkURL)
     }
 }
 
@@ -146,7 +147,7 @@ struct ScriptedTrack: Equatable {
         let drift = abs((a.elapsed(at: now) ?? 0) - (b.elapsed(at: now) ?? 0))
         a.elapsed = nil; a.timestamp = nil
         b.elapsed = nil; b.timestamp = nil
-        return a != b || trackID != other.trackID || drift > 1.5
+        return a != b || trackID != other.trackID || artworkURL != other.artworkURL || drift > 1.5
     }
 
     /// Picks what the notch shows when several apps have music: something
@@ -160,190 +161,318 @@ struct ScriptedTrack: Equatable {
     }
 }
 
-/// Mac App Store source: follows Apple Music and Spotify. Each app posts a
-/// notification on every change, and a slow timer catches anything missed.
-/// Apps are only asked for anything while they are already running, so
-/// Notchako never launches them by itself.
-@MainActor
-final class ScriptedNowPlaying: NowPlayingSource {
-    let isAvailable = true
+/// Values crossing the serial worker boundary contain only copied metadata,
+/// never NSAppleScript or NSAppleEventDescriptor objects.
+struct ScriptedExecution {
+    var text: String? = nil
+    var artworkID: String? = nil
+    var data: Data? = nil
+    var error: OSStatus? = nil
+}
 
-    var supportedApps: String {
-        if !denied.isEmpty {
-            return "Allow Notchako in System Settings → Privacy & Security → Automation to show your music."
-        }
-        return "Works with Apple Music and Spotify."
+final class ScriptedRunToken: @unchecked Sendable {
+    private let lock = NSLock()
+    private var valid = true
+    var active: Bool { lock.lock(); defer { lock.unlock() }; return valid }
+    func cancel() { lock.lock(); valid = false; lock.unlock() }
+}
+
+/// macOS AppleScript objects are created, executed, and destroyed on a single
+/// serial worker. There is no unbounded cache of dynamic seek script strings.
+private final class ScriptedWorker: @unchecked Sendable {
+    let queue = DispatchQueue(label: "notchako.scripted-music", qos: .userInitiated)
+    let execute: (String) -> ScriptedExecution
+    let running: (ScriptedPlayer) -> Bool
+    let permission: @Sendable (String, Bool) -> OSStatus
+
+    init(execute: @escaping (String) -> ScriptedExecution, running: @escaping (ScriptedPlayer) -> Bool,
+         permission: @escaping @Sendable (String, Bool) -> OSStatus) {
+        self.execute = execute; self.running = running; self.permission = permission
     }
 
+    static func liveExecute(_ source: String) -> ScriptedExecution {
+        let script = NSAppleScript(source: source)
+        var error: NSDictionary?
+        let result = script?.executeAndReturnError(&error)
+        if let error { return ScriptedExecution(error: (error["NSAppleScriptErrorNumber"] as? NSNumber)?.int32Value ?? -1) }
+        guard let result else { return ScriptedExecution(error: -1) }
+        if result.numberOfItems == 2 {
+            let data = result.atIndex(2)?.data
+            return ScriptedExecution(artworkID: result.atIndex(1)?.stringValue,
+                                     data: data.flatMap { ScriptedArtworkPolicy.normalized($0) })
+        }
+        return ScriptedExecution(text: result.stringValue)
+    }
+}
+
+@MainActor final class ScriptedNowPlaying: NowPlayingSource {
+    let isAvailable = true
+    private enum Permission { case unknown, checking, allowed, needsConsent, denied, unavailable }
+    private enum Reading { case stopped, failed(OSStatus?), track(ScriptedTrack) }
+    private struct PendingCommand {
+        let player: ScriptedPlayer
+        let trackID: String
+        let command: PlayerCommand
+    }
+    private struct ArtworkKey: Hashable { let bundle: String; let track: String; let url: URL? }
+
+    private let worker: ScriptedWorker
+    private let fetchArtwork: @Sendable (URL) async -> Data?
+    private var token: ScriptedRunToken?
+    // Busy is deliberately not reset on stop: a started Apple Event can't be
+    // recalled, and no next job is queued until its completion returns.
+    private var workerBusy = false
     private var update: (@MainActor (NowPlayingInfo?, Data?) -> Void)?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var timer: Timer?
+    private var permissions: [ScriptedPlayer: Permission] = [:]
+    private var retryTargets: Set<ScriptedPlayer> = []
+    private var tracks: [ScriptedPlayer: ScriptedTrack] = [:]
     private var shown: ScriptedTrack?
-    private var generation: UInt64 = 0
-    private var scripts: [String: NSAppleScript] = [:]
-    private var allowed: Set<String> = []
-    private var denied: Set<String> = []
-    private var asking: Set<String> = []
-    private let permissionCheck: @Sendable (String, Bool) -> OSStatus
+    private var pendingRefresh = false
+    private var confirmRefresh = false
+    private var confirmationWaiting = false
+    private var commands: [PendingCommand] = []
+    private var artworkPending: ScriptedTrack?
+    private var artworkTask: Task<Void, Never>?
+    private var artworkCache: [(ArtworkKey, Data)] = []
+    private var artworkEpoch: UInt64 = 0
+    private var readingFailed = false
+    private var commandFailed = false
+    static let commandLimit = 8
 
-    init(permissionCheck: @escaping @Sendable (String, Bool) -> OSStatus = {
-        ScriptedNowPlaying.permission(for: $0, ask: $1)
-    }) {
-        self.permissionCheck = permissionCheck
+    var canRetryPermissions: Bool { permissions.values.contains { $0 == .needsConsent || $0 == .denied || $0 == .unavailable } }
+    var supportedApps: String {
+        if permissions.values.contains(.denied) { return "Allow Notchako in System Settings → Privacy & Security → Automation, then retry music access." }
+        if permissions.values.contains(.needsConsent) { return "Music access needs your permission. Choose Retry music access to continue." }
+        if permissions.values.contains(.unavailable) { return "Music access could not be checked. Retry music access when the player is running." }
+        if commandFailed { return "The player did not confirm the last control. Showing its last reported state." }
+        if readingFailed { return "Music status is temporarily unavailable. Showing the last reported state." }
+        return "Works with Apple Music and Spotify."
+    }
+
+    init(permissionCheck: @escaping @Sendable (String, Bool) -> OSStatus = { ScriptedNowPlaying.permission(for: $0, ask: $1) },
+         running: @escaping (ScriptedPlayer) -> Bool = { !NSRunningApplication.runningApplications(withBundleIdentifier: $0.bundleID).isEmpty },
+         execute: @escaping (String) -> ScriptedExecution = { ScriptedWorker.liveExecute($0) },
+         fetchArtwork: @escaping @Sendable (URL) async -> Data? = { await ScriptedArtworkPolicy.load($0) }) {
+        worker = ScriptedWorker(execute: execute, running: running, permission: permissionCheck)
+        self.fetchArtwork = fetchArtwork
     }
 
     func start(_ update: @escaping @MainActor (NowPlayingInfo?, Data?) -> Void) {
         self.update = update
-        guard timer == nil else { return }
-        generation &+= 1
-        asking.removeAll()
+        guard token == nil else { return }
+        token = ScriptedRunToken()
+        permissions.removeAll(); tracks.removeAll(); retryTargets.removeAll()
+        readingFailed = false; commandFailed = false
         let distributed = DistributedNotificationCenter.default()
         for player in ScriptedPlayer.allCases {
-            let token = distributed.addObserver(forName: .init(player.changeNotification), object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { [weak self] in self?.refresh() }
+            let observer = distributed.addObserver(forName: .init(player.changeNotification), object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { [weak self] in self?.requestRefresh() }
             }
-            observers.append((distributed, token))
+            observers.append((distributed, observer))
         }
         let workspace = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
-            let token = workspace.addObserver(forName: name, object: nil, queue: .main) { _ in
-                MainActor.assumeIsolated { [weak self] in self?.refresh() }
+            let observer = workspace.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { [weak self] in self?.requestRefresh() }
             }
-            observers.append((workspace, token))
+            observers.append((workspace, observer))
         }
         timer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { _ in
-            MainActor.assumeIsolated { [weak self] in self?.refresh() }
+            MainActor.assumeIsolated { [weak self] in self?.requestRefresh() }
         }
-        refresh()
+        requestRefresh()
     }
 
     func stop() {
-        for (center, token) in observers { center.removeObserver(token) }
-        observers.removeAll()
-        timer?.invalidate()
-        timer = nil
-        update = nil
-        generation &+= 1
-        asking.removeAll()
-        shown = nil
+        token?.cancel(); token = nil
+        for (center, observer) in observers { center.removeObserver(observer) }
+        observers.removeAll(); timer?.invalidate(); timer = nil
+        update = nil; shown = nil; commands.removeAll(); pendingRefresh = false; confirmRefresh = false; confirmationWaiting = false
+        retryTargets.removeAll(); permissions.removeAll(); tracks.removeAll()
+        artworkPending = nil; artworkEpoch &+= 1; artworkTask?.cancel(); artworkTask = nil; artworkCache.removeAll()
+        commandFailed = false; readingFailed = false
+    }
+
+    func retryPermissions() {
+        guard token != nil else { return }
+        for player in ScriptedPlayer.allCases where worker.running(player) && permissions[player] != .allowed {
+            retryTargets.insert(player)
+        }
+        pendingRefresh = true; pump()
     }
 
     func send(_ command: PlayerCommand, current: NowPlayingInfo?) {
-        guard update != nil, let player = ScriptedPlayer.allCases.first(where: { $0.bundleID == current?.bundleID }),
-              isRunning(player), allowed.contains(player.bundleID) else { return }
-        _ = run(player.commandScript(command))
-        let generation = self.generation
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self, self.generation == generation else { return }
-            self.refresh()
-        }
+        guard token != nil, let shown, shown.info.sourceTrackID != nil, let current, current.sourceTrackID == shown.info.sourceTrackID, current.sameTrack(as: shown.info),
+              let player = ScriptedPlayer.allCases.first(where: { $0.bundleID == shown.info.bundleID }),
+              worker.running(player), permissions[player] == .allowed else { return }
+        if case .seek(let value) = command, NowPlayingTiming.position(value) == nil { return }
+        if case .repeatMode(let mode) = command, !(1...3).contains(mode) { return }
+        let next = PendingCommand(player: player, trackID: shown.trackID, command: command)
+        if case .seek = command, let last = commands.last, last.player == player, last.trackID == shown.trackID,
+           case .seek = last.command { commands[commands.count - 1] = next }
+        else if commands.count < Self.commandLimit { commands.append(next) }
+        else { commandFailed = true; update?(shown.info, nil); return }
+        pump()
     }
 
-    // MARK: Reading
-
-    private func refresh() {
-        guard update != nil else { return }
-        let tracks = ScriptedPlayer.allCases.compactMap { player -> ScriptedTrack? in
-            guard isRunning(player), canAsk(player),
-                  let text = run(player.stateScript)?.stringValue else { return nil }
-            return player.parse(text)
-        }
-        let next = ScriptedTrack.pick(tracks, current: shown?.info.bundleID)
-        guard next?.differs(from: shown) ?? (shown != nil) else { return }
-        let songChanged = next?.trackID != shown?.trackID || next?.info.bundleID != shown?.info.bundleID
-        shown = next
-        guard let next else {
-            update?(nil, nil)
-            return
-        }
-        guard songChanged else {
-            update?(next.info, nil)
-            return
-        }
-        // New song: clear the old cover, then load the new one.
-        update?(next.info, Data())
-        loadArtwork(for: next)
+    /// Exposed internally for deterministic notification-burst fixtures.
+    func requestRefresh() {
+        guard token != nil else { return }
+        pendingRefresh = true; pump()
     }
 
-    private func loadArtwork(for track: ScriptedTrack) {
-        guard let player = ScriptedPlayer.allCases.first(where: { $0.bundleID == track.info.bundleID }) else { return }
-        if let script = player.artworkScript {
-            if let data = run(script)?.data, !data.isEmpty { update?(track.info, data) }
-            return
-        }
-        guard let url = track.artworkURL else { return }
-        let id = track.trackID
-        let bundle = track.info.bundleID
-        let generation = self.generation
-        URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-            guard let data else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.generation == generation, let shown = self.shown,
-                      shown.trackID == id, shown.info.bundleID == bundle else { return }
-                self.update?(shown.info, data)
-            }
-        }.resume()
-    }
-
-    // MARK: Apple Events
-
-    private func isRunning(_ player: ScriptedPlayer) -> Bool {
-        !NSRunningApplication.runningApplications(withBundleIdentifier: player.bundleID).isEmpty
-    }
-
-    /// macOS asks once per app ("Notchako wants to control Spotify"). The
-    /// Both permission preflight and consent can block inside Apple Events.
-    /// Keep both off the main thread so the notch remains responsive.
-    func canAsk(_ player: ScriptedPlayer) -> Bool {
-        let id = player.bundleID
-        if allowed.contains(id) { return true }
-        if denied.contains(id) || asking.contains(id) { return false }
-        asking.insert(id)
-        let check = permissionCheck
-        let generation = self.generation
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let status = check(id, false)
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.generation == generation else { return }
-                if status == OSStatus(errAEEventWouldRequireUserConsent) {
-                    // Never start consent based on a preflight from a stopped source.
-                    guard self.update != nil else { self.asking.remove(id); return }
-                    DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                        let result = check(id, true)
-                        DispatchQueue.main.async { [weak self] in
-                            self?.finishPermission(id, result: result, asked: true, generation: generation)
-                        }
-                    }
-                } else {
-                    self.finishPermission(id, result: status, asked: false, generation: generation)
+    private func pump() {
+        guard let token, token.active, !workerBusy, !confirmationWaiting else { return }
+        // Silent preflight only. A prompt is possible exclusively from an
+        // explicit retry request, and only after a fresh active/running check.
+        if let player = ScriptedPlayer.allCases.first(where: { worker.running($0) && (retryTargets.contains($0) || permissions[$0] == nil || permissions[$0] == .unknown) }) {
+            let explicit = retryTargets.remove(player) != nil
+            permissions[player] = .checking
+            perform(token, work: { worker, token -> OSStatus in
+                guard token.active, worker.running(player) else { return OSStatus(procNotFound) }
+                let preflight = worker.permission(player.bundleID, false)
+                if explicit, preflight == OSStatus(errAEEventWouldRequireUserConsent), token.active, worker.running(player) {
+                    return worker.permission(player.bundleID, true)
                 }
-            }
+                return preflight
+            }, then: { [weak self] status in
+                guard let self else { return }
+                switch status {
+                case noErr: self.permissions[player] = .allowed
+                case OSStatus(errAEEventWouldRequireUserConsent): self.permissions[player] = .needsConsent
+                case OSStatus(errAEEventNotPermitted): self.permissions[player] = .denied
+                default: self.permissions[player] = .unavailable
+                }
+                self.pendingRefresh = true
+                self.update?(self.shown?.info, nil)
+            }); return
         }
-        return false
+        if confirmRefresh || (pendingRefresh && commands.isEmpty) {
+            let force = confirmRefresh
+            confirmRefresh = false; pendingRefresh = false
+            let authorized = ScriptedPlayer.allCases.filter { permissions[$0] == .allowed }
+            perform(token, work: { worker, token -> [ScriptedPlayer: Reading] in
+                var values: [ScriptedPlayer: Reading] = [:]
+                for player in ScriptedPlayer.allCases {
+                    guard token.active else { break }
+                    if !worker.running(player) { values[player] = .stopped; continue }
+                    guard authorized.contains(player) else { continue }
+                    let result = worker.execute(player.stateScript)
+                    if let error = result.error { values[player] = .failed(error) }
+                    else if result.text == "" { values[player] = .stopped }
+                    else if let text = result.text, let track = player.parse(text) { values[player] = .track(track) }
+                    else { values[player] = .failed(nil) }
+                }
+                return values
+            }, then: { [weak self] readings in self?.apply(readings, force: force) }); return
+        }
+        while !commands.isEmpty {
+            let next = commands.removeFirst()
+            guard let shown, shown.trackID == next.trackID, shown.info.bundleID == next.player.bundleID,
+                  permissions[next.player] == .allowed else { continue }
+            perform(token, work: { worker, token -> Bool in
+                guard token.active, worker.running(next.player) else { return false }
+                // Refresh exact track identity on the worker immediately before
+                // a command; never send a queued seek/control to a new song.
+                let state = worker.execute(next.player.stateScript)
+                guard token.active, state.error == nil, let text = state.text,
+                      next.player.parse(text)?.trackID == next.trackID, worker.running(next.player) else { return false }
+                return worker.execute(next.player.commandScript(next.command)).error == nil
+            }, then: { [weak self] succeeded in
+                guard let self else { return }
+                self.commandFailed = !succeeded
+                self.confirmationWaiting = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self, self.token === token, token.active else { return }
+                    self.confirmationWaiting = false
+                    self.confirmRefresh = true
+                    self.pump()
+                }
+            }); return
+        }
+        if let track = artworkPending {
+            artworkPending = nil
+            guard let player = ScriptedPlayer.allCases.first(where: { $0.bundleID == track.info.bundleID }), let script = player.artworkScript else { return }
+            let epoch = artworkEpoch
+            perform(token, work: { worker, token -> ScriptedExecution in
+                guard token.active, worker.running(player) else { return ScriptedExecution(error: -1) }
+                return worker.execute(script)
+            }, then: { [weak self] result in
+                guard result.artworkID == track.trackID, let data = result.data else { return }
+                self?.deliverArtwork(data, for: track, epoch: epoch)
+            })
+        }
     }
 
-    private func finishPermission(_ id: String, result: OSStatus, asked: Bool, generation: UInt64) {
-        guard self.generation == generation else { return }
-        asking.remove(id)
-        if result == noErr {
-            allowed.insert(id)
-            refresh()
-        } else if asked || result == OSStatus(errAEEventNotPermitted) {
-            denied.insert(id)
+    private func perform<T>(_ token: ScriptedRunToken, work: @escaping (ScriptedWorker, ScriptedRunToken) -> T,
+                            then: @escaping @MainActor (T) -> Void) {
+        workerBusy = true
+        let worker = self.worker
+        worker.queue.async { [weak self] in
+            let result = token.active ? work(worker, token) : nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.workerBusy = false
+                if self.token === token, token.active, let result { then(result) }
+                self.pump()
+            }
         }
+    }
+
+    private func apply(_ readings: [ScriptedPlayer: Reading], force: Bool) {
+        let oldFailed = readingFailed
+        readingFailed = false
+        for (player, reading) in readings {
+            switch reading {
+            case .track(let track): tracks[player] = track
+            case .stopped: tracks[player] = nil
+                if !worker.running(player) { permissions[player] = nil }
+            case .failed(let error):
+                readingFailed = true
+                if error == OSStatus(errAEEventNotPermitted) { permissions[player] = .denied; tracks[player] = nil }
+            }
+        }
+        let ordered = ScriptedPlayer.allCases.compactMap { tracks[$0] }
+        let next = ScriptedTrack.pick(ordered, current: shown?.info.bundleID)
+        let changed = next?.differs(from: shown) ?? (shown != nil)
+        let songChanged = next?.trackID != shown?.trackID || next?.info.bundleID != shown?.info.bundleID || next?.artworkURL != shown?.artworkURL
+        // Always retain the newest genuine timing sample for later commands.
+        shown = next
+        if force || changed || oldFailed != readingFailed { update?(next?.info, songChanged ? Data() : nil) }
+        guard songChanged else { return }
+        artworkEpoch &+= 1; artworkPending = nil; artworkTask?.cancel(); artworkTask = nil
+        if let next { loadArtwork(for: next) }
+    }
+
+    private func key(_ track: ScriptedTrack) -> ArtworkKey { ArtworkKey(bundle: track.info.bundleID, track: track.trackID, url: track.artworkURL) }
+    private func loadArtwork(for track: ScriptedTrack) {
+        if let cached = artworkCache.first(where: { $0.0 == key(track) })?.1 {
+            deliverArtwork(cached, for: track, epoch: artworkEpoch); return
+        }
+        if track.info.bundleID == ScriptedPlayer.music.bundleID { artworkPending = track; return }
+        guard let url = track.artworkURL else { return }
+        let epoch = artworkEpoch, fetch = fetchArtwork
+        artworkTask = Task { [weak self] in
+            let data = await fetch(url)
+            guard !Task.isCancelled, let data else { return }
+            self?.deliverArtwork(data, for: track, epoch: epoch)
+        }
+    }
+
+    private func deliverArtwork(_ data: Data, for track: ScriptedTrack, epoch: UInt64) {
+        guard token != nil, epoch == artworkEpoch, let shown, key(shown) == key(track),
+              !data.isEmpty, data.count <= ScriptedArtworkPolicy.maxBytes else { return }
+        artworkCache.removeAll { $0.0 == key(track) }
+        artworkCache.append((key(track), data))
+        while artworkCache.count > 8 || artworkCache.reduce(0, { $0 + $1.1.count }) > 8 * 1024 * 1024 { artworkCache.removeFirst() }
+        update?(shown.info, data)
     }
 
     nonisolated private static func permission(for bundleID: String, ask: Bool) -> OSStatus {
         let target = NSAppleEventDescriptor(bundleIdentifier: bundleID)
         guard let desc = target.aeDesc else { return OSStatus(procNotFound) }
         return AEDeterminePermissionToAutomateTarget(desc, typeWildCard, typeWildCard, ask)
-    }
-
-    private func run(_ source: String) -> NSAppleEventDescriptor? {
-        let script = scripts[source] ?? NSAppleScript(source: source)
-        scripts[source] = script
-        var error: NSDictionary?
-        let result = script?.executeAndReturnError(&error)
-        return error == nil ? result : nil
     }
 }

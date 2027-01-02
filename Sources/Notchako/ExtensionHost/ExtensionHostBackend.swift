@@ -86,6 +86,10 @@ protocol ExtensionHostBackend: AnyObject {
     /// (not installed, not enabled, not trusted).
     @discardableResult
     func send(_ command: ExtensionCommand, to id: ExtensionIdentifier, replaceable: Bool) -> Bool
+    /// A momentary user command may only enter a currently authenticated
+    /// connection. It is never queued for discovery, launch or reconnect.
+    @discardableResult
+    func sendConnected(_ command: ExtensionCommand, to id: ExtensionIdentifier) -> Bool
     /// Opens the companion app, showing its settings window when `settings` is true.
     /// Only ever called after a click.
     func open(_ id: ExtensionIdentifier, settings: Bool)
@@ -102,6 +106,7 @@ extension ExtensionHostBackend {
         set {}
     }
     func setCapturePresentationAllowed(_ allowed: Bool) {}
+    func sendConnected(_ command: ExtensionCommand, to id: ExtensionIdentifier) -> Bool { false }
 }
 
 /// A backend that never finds, launches or sends anything, so every extension
@@ -151,6 +156,14 @@ struct ExtensionChannel {
     func send<P: ExtensionPayload>(_ payload: P, replaceable: Bool = false) -> Bool {
         guard let backend, let command = try? ExtensionCommand(payload) else { return false }
         return backend.send(command, to: id, replaceable: replaceable)
+    }
+
+    /// True means accepted by the current local transport, not executed or
+    /// acknowledged by the companion or by the media app it controls.
+    @discardableResult
+    func sendConnected<P: ExtensionPayload>(_ payload: P) -> Bool {
+        guard let backend, let command = try? ExtensionCommand(payload) else { return false }
+        return backend.sendConnected(command, to: id)
     }
 
     /// Decodes and validates an event from this companion. A failure is

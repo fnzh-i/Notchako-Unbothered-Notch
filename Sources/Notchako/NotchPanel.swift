@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Observation
 
 /// Borderless, transparent panel that floats above the menu bar on every Space.
 final class NotchPanel: NSPanel {
@@ -33,17 +34,13 @@ final class NotchPanelController {
     #if DIRECT_DISTRIBUTION
     func hideForEditionHandoff() { setCapturePresentation(allowed: false) }
     #endif
-    /// The window never resizes. It's sized for the biggest state once, and
-    /// only the SwiftUI shape inside animates. Resizing an NSWindow every
-    /// frame is the #1 cause of janky notch apps.
-    private static let canvas = CGSize(width: 760, height: 460)
-
+    /// The canvas changes only with display topology, never per animation.
     private let model: NotchModel
     private let panel = NotchPanel()
     private var monitors: [Any] = []
     private var isHovering = false
-    private var centerX: CGFloat = 0
-    private var topY: CGFloat = 0
+    private var placement: PanelPlacement?
+    private var screenObserver: NSObjectProtocol?
     /// Drag pasteboard count at the last mouse-down: if it changes during a
     /// drag, a file (not just the mouse) is being dragged.
     private var dragCountAtMouseDown = NSPasteboard(name: .drag).changeCount
@@ -57,9 +54,10 @@ final class NotchPanelController {
         reposition()
         setCapturePresentation(allowed: model.captureAvailability.isAllowed)
         model.releaseKeyboard = { [weak self] in self?.releaseKeyboard() }
-        model.chargingGeometryChanged = { [weak self] in self?.reconcileChargingHover() }
+        model.chargingGeometryChanged = { [weak self] in self?.reconcileGeometryHover() }
+        observeGeometry()
 
-        NotificationCenter.default.addObserver(
+        screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.reposition() } }
@@ -98,55 +96,69 @@ final class NotchPanelController {
     }
 
     private func reposition() {
-        guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 })
-                ?? NSScreen.main ?? NSScreen.screens.first else {
+        let displays = NSScreen.screens.enumerated().compactMap { index, screen -> PanelDisplay? in
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return nil }
+            return PanelDisplay(id: number.uint32Value, frame: screen.frame,
+                                visibleFrame: screen.visibleFrame, topInset: screen.safeAreaInsets.top,
+                                auxiliaryLeft: screen.auxiliaryTopLeftArea,
+                                auxiliaryRight: screen.auxiliaryTopRightArea,
+                                isPrimary: index == 0)
+        }
+        guard let next = PanelPlacement.select(displays, previousID: placement?.displayID) else {
+            placement = nil
             model.setCaptureBlocked(true, for: .noDisplay)
             setCapturePresentation(allowed: false)
             return
         }
-        let f = screen.frame
-        if screen.safeAreaInsets.top > 0 {
-            let left = screen.auxiliaryTopLeftArea?.width ?? 0
-            let right = screen.auxiliaryTopRightArea?.width ?? 0
-            model.notchSize = CGSize(width: f.width - left - right, height: screen.safeAreaInsets.top)
-        } else {
-            // No hardware notch (external display / older Mac): draw a fake one.
-            model.notchSize = CGSize(width: 190, height: max(f.maxY - screen.visibleFrame.maxY, 24))
-        }
-        centerX = f.midX
-        topY = f.maxY
-        let c = Self.canvas
-        panel.setFrame(NSRect(x: f.midX - c.width / 2, y: f.maxY - c.height,
-                              width: c.width, height: c.height), display: true)
+        placement = next
+        model.notchSize = next.notchSize
+        model.panelConstraints = next.constraints
+        if panel.frame != next.frame { panel.setFrame(next.frame, display: true) }
         model.setCaptureBlocked(false, for: .noDisplay)
+        reconcileGeometryHover()
     }
 
     private func setCapturePresentation(allowed: Bool) {
         isHovering = false
         panel.ignoresMouseEvents = true
-        if allowed { panel.orderFrontRegardless() }
+        if allowed && placement != nil { panel.orderFrontRegardless() }
         else { panel.orderOut(nil) }
     }
 
-    /// The area that counts as "on the notch" right now.
-    private func hotRect() -> NSRect {
-        let s: CGSize = model.state == .expanded
-            ? CGSize(width: model.size.width + 2 * model.topRadius, height: model.size.height)
-            : CGSize(width: model.size.width + 24, height: model.notchSize.height + 6)
-        return NSRect(x: centerX - s.width / 2, y: topY - s.height, width: s.width, height: s.height + 2)
+    /// Observe every model size/radius transition (including preference and
+    /// settings measurements), without adding a poll timer or event monitor.
+    private func observeGeometry() {
+        withObservationTracking {
+            _ = model.size
+            _ = model.topRadius
+            _ = model.state
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.reconcileGeometryHover()
+                self?.observeGeometry()
+            }
+        }
     }
 
-    /// An automatic battery contraction may remove a wing under a stationary
-    /// pointer. Release that old hit area without opening under a new pointer.
-    private func reconcileChargingHover() {
-        guard model.captureAvailability.isAllowed, isHovering, !hotRect().contains(NSEvent.mouseLocation) else { return }
+    private func containsPointer(_ point: CGPoint) -> Bool {
+        guard let placement else { return false }
+        return PanelHitRegion(canvas: placement.frame, bodySize: model.size,
+                              hardwareHeight: model.notchSize.height, ear: model.topRadius,
+                              expanded: model.state == .expanded).contains(point)
+    }
+
+    /// Geometry may shrink under a stationary pointer. Release the old
+    /// intercepting area, but never manufacture an entry or camera action.
+    private func reconcileGeometryHover() {
+        guard model.captureAvailability.isAllowed, isHovering,
+              !containsPointer(NSEvent.mouseLocation) else { return }
         isHovering = false
         panel.ignoresMouseEvents = true
         model.hoverEnded()
     }
 
     private func clickedOutside() {
-        guard model.isSticky, !hotRect().contains(NSEvent.mouseLocation) else { return }
+        guard model.isSticky, !containsPointer(NSEvent.mouseLocation) else { return }
         model.clickedOutside()
     }
 
@@ -155,22 +167,20 @@ final class NotchPanelController {
         guard panel.isKeyWindow else { return }
         panel.makeFirstResponder(nil)
         panel.orderOut(nil)
-        if model.captureAvailability.isAllowed { panel.orderFrontRegardless() }
+        if model.captureAvailability.isAllowed && placement != nil { panel.orderFrontRegardless() }
     }
 
     private func mouseUp() {
-        model.mouseUp()
-        // The mouse may have ended up somewhere else during the drag.
+        // Latch the fresh location before the model decides whether to close.
         mouseMoved(dragging: false)
+        model.mouseUp()
     }
 
     private func mouseMoved(dragging: Bool = false) {
         guard model.captureAvailability.isAllowed, panel.isVisible else { return }
         let p = NSEvent.mouseLocation
-        // Cheap early exit: ignore anything far from the top of the screen.
-        if !isHovering && p.y < topY - 60 && !model.isSticky { return }
-
-        let inside = hotRect().contains(p)
+        // The settled body may extend far below the hardware strip.
+        let inside = containsPointer(p)
         // Dragging a file onto the notch opens the shelf.
         if inside && dragging && NSPasteboard(name: .drag).changeCount != dragCountAtMouseDown
             && model.page != .shelf {
@@ -184,4 +194,9 @@ final class NotchPanelController {
         panel.ignoresMouseEvents = !inside
         inside ? model.hoverBegan() : model.hoverEnded()
     }
+    deinit {
+        monitors.forEach(NSEvent.removeMonitor)
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+    }
+
 }
