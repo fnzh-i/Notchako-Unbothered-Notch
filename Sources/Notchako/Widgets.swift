@@ -225,7 +225,7 @@ private struct EmptyBoard: View {
     var body: some View {
         VStack(spacing: 6) {
             Image(systemName: "square.dashed").font(.system(size: 22, weight: .light))
-            Text(model.isEditing ? "Add a widget below" : "No widgets yet")
+            Text(model.layouts.isReadOnly ? "Saved layouts unavailable" : (model.isEditing ? "Add a widget below" : "No widgets yet"))
                 .font(.system(size: 12, weight: .medium, design: .rounded))
         }
         .foregroundStyle(.white.opacity(0.5))
@@ -260,7 +260,7 @@ private struct WidgetMenu: View {
             case .calendar:
                 Toggle("Include Tomorrow", isOn: bind(\.includeTomorrow))
             case .notes:
-                Button("Clear Note") { model.layouts.update(config.id) { $0.noteText = "" } }
+                Button("Clear Note") { model.layouts.clearNote(config.id) }
                     .disabled(config.noteText.isEmpty)
             case .shortcuts:
                 Button("Add Apps…") { AppPicker.choose(for: config.id, model: model) }
@@ -332,6 +332,7 @@ private struct EditBar: View {
     let model: NotchModel
     @State private var renaming = false
     @State private var draft = ""
+    @State private var recoveryOpen = false
     @FocusState private var nameFocused: Bool
 
     var body: some View {
@@ -360,6 +361,7 @@ private struct EditBar: View {
                     Button("New Profile") { model.editLayout { $0.addBlank() } }
                     Button("Duplicate “\(layouts.active.name)”") { model.editLayout { $0.duplicateActive() } }
                     Button("Rename…") { draft = layouts.active.name; renaming = true }
+                    Button("Recently Deleted Notes (\(layouts.recoveredNotes.count))…") { recoveryOpen = true }
                     Divider()
                     Button("Delete “\(layouts.active.name)”", role: .destructive) {
                         model.editLayout { $0.delete(layouts.activeID) }
@@ -373,6 +375,7 @@ private struct EditBar: View {
                     }
                     .modifier(BarCapsule())
                 }
+                .popover(isPresented: $recoveryOpen) { NotesRecoveryPane(model: model) }
             }
 
             SnapMenu(model: model) {
@@ -388,9 +391,16 @@ private struct EditBar: View {
 
             Spacer(minLength: 0)
 
-            Text("Drag to move")
-                .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.4))
+            if let issue = layouts.issue {
+                Button { recoveryOpen = true } label: {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                .buttonStyle(.plain).help(issue).accessibilityLabel(issue)
+            } else {
+                Text("Drag to move")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.4))
+            }
 
             Button { Sounds.play(.press); model.setEditing(false) } label: {
                 Text("Done")
@@ -404,6 +414,7 @@ private struct EditBar: View {
             .onHover { if $0 { Sounds.play(.hover) } }
         }
         .foregroundStyle(.white)
+        .onChange(of: layouts.issue) { _, issue in if issue != nil { recoveryOpen = true } }
     }
 
     private func finishRename() {
@@ -768,8 +779,8 @@ final class CalendarFeed {
 private struct NotesWidget: View {
     let model: NotchModel
     let config: WidgetConfig
-    @State private var text = ""
     @State private var writing = false
+    @State private var editingProfile: UUID?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -789,12 +800,12 @@ private struct NotesWidget: View {
         .padding(.top, 9)
         .padding(.bottom, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onAppear { text = config.noteText }
-        .onChange(of: text) { _, new in
-            guard new != config.noteText else { return }
-            model.layouts.update(config.id) { $0.noteText = new }      // saved as you type
+        .onChange(of: model.layouts.activeID) { _, _ in
+            focused = false; writing = false; editingProfile = nil
         }
-        .onChange(of: config.noteText) { _, new in if new != text { text = new } }
+        .onChange(of: model.isEditing) { _, editing in
+            if editing { focused = false; writing = false; editingProfile = nil }
+        }
         .onChange(of: focused) { _, on in
             model.setTyping(on)
             if !on { withAnimation(.smooth(duration: 0.25)) { writing = false } }
@@ -808,12 +819,22 @@ private struct NotesWidget: View {
                 .font(.system(size: 13, weight: .heavy, design: .rounded))
                 .foregroundStyle(Notako.gold)
             Spacer(minLength: 4)
+            if let issue = model.layouts.issue {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    .help(issue).accessibilityLabel(issue)
+            }
             if config.size != .small { GetNotakoLink() }
         }
     }
 
     private var editor: some View {
-        TextEditor(text: $text)
+        TextEditor(text: Binding(get: {
+            guard editingProfile == model.layouts.activeID else { return "" }
+            return model.layouts.widgets.first(where: { $0.id == config.id })?.noteText ?? ""
+        }, set: { value in
+            guard let profileID = editingProfile, writing, focused, !model.isEditing else { return }
+            model.layouts.setNoteText(profileID: profileID, widgetID: config.id, text: value)
+        }))
             .font(.system(size: 12, weight: .medium))
             .scrollContentBackground(.hidden)
             .scrollIndicators(.never)
@@ -833,9 +854,71 @@ private struct NotesWidget: View {
 
     private func startWriting() {
         Sounds.play(.press)
-        text = config.noteText
+        guard !model.layouts.isReadOnly else { return }
+        editingProfile = model.layouts.activeID
         withAnimation(.smooth(duration: 0.25)) { writing = true }
         DispatchQueue.main.async { focused = true }
+    }
+}
+
+/// Recently deleted notes are local and not a full editing history.
+private struct NotesRecoveryPane: View {
+    let model: NotchModel
+    @State private var expanded: UUID?
+    @State private var pendingPurge: UUID?
+    var body: some View {
+        let layouts = model.layouts
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Recently Deleted Notes").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Restore a new note to “\(layouts.active.name)”. Existing notes are never overwritten.")
+                .font(.caption).foregroundStyle(.secondary)
+            if let issue = layouts.issue { Text(issue).font(.caption).foregroundStyle(.orange) }
+            if layouts.recoveredNotes.isEmpty {
+                Text("No recently deleted notes.").foregroundStyle(.secondary)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(layouts.recoveredNotes.reversed()) { note in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Button { expanded = expanded == note.id ? nil : note.id } label: {
+                                    Text(note.text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? "Untitled note")
+                                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                }.buttonStyle(.plain)
+                                Text("\(note.profileName) · \(note.deletedAt.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if expanded == note.id {
+                                    Text(note.text).font(.caption).textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                if pendingPurge == note.id {
+                                    Text("Permanently delete this recovered note?").font(.caption)
+                                    HStack {
+                                        Button("Cancel") { pendingPurge = nil }.keyboardShortcut(.cancelAction)
+                                        Button("Delete", role: .destructive) {
+                                            if layouts.permanentlyDelete([note.id]) { pendingPurge = nil; expanded = nil }
+                                        }
+                                    }
+                                } else {
+                                    if !model.canRestoreNote(size: note.size) && !layouts.isReadOnly {
+                                        Text("No room in this profile for this note.").font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    HStack {
+                                        Button("Restore as New Note") {
+                                            model.editLayout { _ = $0.restore(note.id, to: layouts.activeID) }
+                                        }.disabled(layouts.isReadOnly || !model.canRestoreNote(size: note.size))
+                                        Button("Delete…", role: .destructive) { pendingPurge = note.id }
+                                            .disabled(layouts.isReadOnly)
+                                    }.font(.caption)
+                                }
+                            }
+                            Divider()
+                        }
+                    }
+                }.frame(maxHeight: 230)
+                if !model.canAddWidget(.notes) { Text("No room in this profile. Choose or create another profile to restore.").font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .padding(14).frame(width: 340)
     }
 }
 

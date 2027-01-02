@@ -42,9 +42,8 @@ enum StoreShots {
 
         // 2. Focus profile with a note
         board.layouts.select(board.layouts.profiles[1].id)
-        board.layouts.update(board.layouts.widgets[2].id) {
-            $0.noteText = "Ship the update\nPolish the settings screen\nRecord the demo video #launch #design"
-        }
+        board.layouts.setNoteText(profileID: board.layouts.activeID, widgetID: board.layouts.widgets[2].id,
+                                  text: "Ship the update\nPolish the settings screen\nRecord the demo video #launch #design")
         save(board, word: "PROFILES", title: [("A layout for\nevery ", false), ("mood", true)],
              line1: "Default, Focus or your own", line2: "Switch in a click",
              wallpaper: [.teal, .blue, .indigo], "02-profiles", to: dir)
