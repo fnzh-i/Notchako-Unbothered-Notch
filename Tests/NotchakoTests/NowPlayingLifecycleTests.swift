@@ -39,6 +39,23 @@ private final class ControlledMusicSource: NowPlayingSource {
         source.updates[0](nil, data)
         #expect(controller.artwork == nil)
     }
+    @Test func controlsOnlyDisplayAuthoritativeSourceState() {
+        let source = ControlledMusicSource(), controller = NowPlayingController(source: source)
+        controller.start()
+        var confirmed = track("confirmed")
+        confirmed.elapsed = 10; confirmed.duration = 100; confirmed.shuffleMode = 1; confirmed.repeatMode = 1
+        source.updates[0](confirmed, nil)
+        controller.togglePlayPause(); controller.seek(to: 80); controller.toggleShuffle(); controller.cycleRepeat()
+        #expect(source.commands == [.togglePlayPause, .seek(80), .shuffle(true), .repeatMode(3)])
+        #expect(controller.info == confirmed)
+        source.updates[0](confirmed, nil) // a rejected/no-op response never leaves false UI state
+        #expect(controller.info == confirmed)
+        confirmed.playing = false; confirmed.elapsed = 80; confirmed.shuffleMode = 3; confirmed.repeatMode = 3
+        source.updates[0](confirmed, nil)
+        #expect(controller.info == confirmed)
+        controller.stop()
+    }
+
     @Test func malformedExternalMediaTimingIsSafe() {
         var info = track("malformed")
         info.duration = 0

@@ -17,16 +17,12 @@ struct NotchSettingsView: View {
 
     var body: some View {
         VStack(spacing: NotchModel.settingsTabGap) {
-            #if EXTENSION_HOST
             ScrollView(.horizontal) {
                 tabs
             }
             .scrollIndicators(.hidden)
             .fixedSize(horizontal: false, vertical: true)
             .frame(height: NotchModel.settingsTabHeight)
-            #else
-            tabs.frame(height: NotchModel.settingsTabHeight)
-            #endif
 
             ZStack(alignment: .top) {
                 switch model.settingsTab {
@@ -244,6 +240,17 @@ struct MusicPane: View {
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .help(status)
+            if prefs.showNowPlaying && model.nowPlaying.canRetryPermissions {
+                PillButton("Retry music access", symbol: "arrow.clockwise") {
+                    model.nowPlaying.retryPermissions()
+                }
+                .accessibilityLabel("Retry music access")
+                .accessibilityHint("Check permission to control running music apps")
+                Text("Open your music app first. Only retry when you want to check its Automation access.")
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             #if EXTENSION_HOST
             // The live bars need system audio, which this build leaves to the
             // Browser Live Audio extension. In Direct it also follows browsers;

@@ -22,18 +22,25 @@ struct WidgetBoard: View {
         let rowHeight = model.widgetRowHeight
         VStack(spacing: NotchModel.editBarGap) {
             HStack(alignment: .top, spacing: NotchModel.widgetSpacing) {
-                ForEach(widgets) { w in
-                    let lifted = drag?.id == w.id
-                    WidgetCard(model: model, config: w, width: w.width * scale, height: rowHeight, lifted: lifted)
-                        .offset(x: lifted ? offset(w, widgets, scale) : 0)
-                        .zIndex(lifted ? 1 : 0)
-                        .gesture(reorder(w, widgets, scale), including: model.isEditing ? .all : .subviews)
-                        .transition(.widget)
+                if model.isSnapshot {
+                    // Static ImageRenderer fixtures cannot draw the native
+                    // scroll view. Real interactive views always use one.
+                    widgetStrip(widgets, scale: scale, rowHeight: rowHeight)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .clipped()
+                } else {
+                    // Keep one stable card subtree when crossing the fit
+                    // threshold, so notes/name focus and drag state survive.
+                    ScrollView(.horizontal) {
+                        widgetStrip(widgets, scale: scale, rowHeight: rowHeight)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .frame(minWidth: model.widgetViewportWidth, alignment: .leading)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(model.widgetRowOverflows ? .visible : .hidden)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel("Widgets")
                 }
-                if widgets.isEmpty {
-                    EmptyBoard(model: model, height: rowHeight).transition(.widget)
-                }
-                Spacer(minLength: 0)
                 if model.tinyMirrorLive {
                     // Empty slot the mirror tile pours into.
                     Color.clear.frame(width: NotchModel.mirrorTileSize, height: NotchModel.mirrorTileSize)
@@ -54,6 +61,24 @@ struct WidgetBoard: View {
         .padding(.bottom, NotchModel.edgeInset)
         .frame(maxHeight: .infinity, alignment: .top)
         .foregroundStyle(.white)
+    }
+
+    /// The same production card subtree and reorder logic across widths.
+    /// A live mirror remains beside the viewport, never scrolls away.
+    private func widgetStrip(_ widgets: [WidgetConfig], scale: CGFloat, rowHeight: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: NotchModel.widgetSpacing) {
+            ForEach(widgets) { w in
+                let lifted = drag?.id == w.id
+                WidgetCard(model: model, config: w, width: w.width * scale, height: rowHeight, lifted: lifted)
+                    .offset(x: lifted ? offset(w, widgets, scale) : 0)
+                    .zIndex(lifted ? 1 : 0)
+                    .gesture(reorder(w, widgets, scale), including: model.isEditing ? .all : .subviews)
+                    .transition(.widget)
+            }
+            if widgets.isEmpty {
+                EmptyBoard(model: model, height: rowHeight).transition(.widget)
+            }
+        }
     }
 
     // MARK: Drag to reorder

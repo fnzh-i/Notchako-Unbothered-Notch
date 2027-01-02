@@ -40,6 +40,7 @@ struct NowPlayingInfo: Equatable {
     var shuffleMode: Int?
     var repeatMode: Int?
     var supportedCommands: Set<Int>
+    var sourceTrackID: String? = nil
 
     /// Current position, estimated from the last report so it can tick smoothly.
     var playableDuration: Double? { NowPlayingTiming.duration(duration) }
@@ -58,7 +59,8 @@ struct NowPlayingInfo: Equatable {
     /// Stable display identity; position, playing state and command changes do not replace artwork.
     func sameTrack(as other: NowPlayingInfo) -> Bool {
         title == other.title && artist == other.artist && album == other.album &&
-        bundleID == other.bundleID && appBundleID == other.appBundleID
+        bundleID == other.bundleID && appBundleID == other.appBundleID &&
+        (sourceTrackID == nil || other.sourceTrackID == nil || sourceTrackID == other.sourceTrackID)
     }
 
     var shuffleOn: Bool { (shuffleMode ?? 1) != 1 }
@@ -104,7 +106,8 @@ enum NowPlayingParser {
             timestamp: seconds("timestampEpochMicros").map { Date(timeIntervalSince1970: $0) },
             shuffleMode: (s["shuffleMode"] as? NSNumber)?.intValue,
             repeatMode: (s["repeatMode"] as? NSNumber)?.intValue,
-            supportedCommands: Set(commands)
+            supportedCommands: Set(commands),
+            sourceTrackID: [s["contentItemIdentifier"], s["uniqueIdentifier"]].compactMap { $0 as? String }.first(where: { !$0.isEmpty })
         )
     }
 
@@ -148,6 +151,13 @@ protocol NowPlayingSource: AnyObject {
     func start(_ update: @escaping @MainActor (NowPlayingInfo?, Data?) -> Void)
     func stop()
     func send(_ command: PlayerCommand, current: NowPlayingInfo?)
+    var canRetryPermissions: Bool { get }
+    func retryPermissions()
+}
+
+extension NowPlayingSource {
+    var canRetryPermissions: Bool { false }
+    func retryPermissions() {}
 }
 
 /// What's playing, for the notch. Works the same whichever source feeds it.
@@ -164,8 +174,11 @@ final class NowPlayingController {
     @ObservationIgnored private var generation: UInt64 = 0
     @ObservationIgnored var onChange: (() -> Void)?
 
-    var isAvailable: Bool { source.isAvailable }
-    var supportedApps: String { source.supportedApps }
+    private var sourceStatusRevision = 0
+    var isAvailable: Bool { _ = sourceStatusRevision; return source.isAvailable }
+    var supportedApps: String { _ = sourceStatusRevision; return source.supportedApps }
+    var canRetryPermissions: Bool { _ = sourceStatusRevision; return source.canRetryPermissions }
+    func retryPermissions() { if active { source.retryPermissions() } }
 
     init(source: NowPlayingSource? = nil) {
         self.source = source ?? Self.defaultSource()
@@ -190,6 +203,7 @@ final class NowPlayingController {
         let current = generation
         source.start { [weak self] info, artworkData in
             guard let self, self.active, self.generation == current else { return }
+            self.sourceStatusRevision &+= 1
             self.apply(info, artworkData: artworkData)
         }
     }
@@ -198,6 +212,7 @@ final class NowPlayingController {
         active = false
         generation &+= 1
         source.stop()
+        sourceStatusRevision &+= 1
         let changed = info != nil || artwork != nil || artworkAccent != nil || appIcon != nil
         info = nil
         artwork = nil
@@ -237,45 +252,29 @@ final class NowPlayingController {
         onChange?()
     }
 
-    // MARK: Controls (optimistic: the UI updates instantly, the source confirms)
+    // MARK: Controls (source-confirmed; a sent request is not playback success)
 
     func togglePlayPause() {
-        guard active, info != nil else { return }
-        let before = info
-        if let current = info {
-            var updated = current
-            updated.elapsed = current.elapsed(at: .now)
-            updated.timestamp = .now
-            updated.playing.toggle()
-            info = updated
-            onChange?()
-        }
-        source.send(.togglePlayPause, current: before)
+        guard active, let info else { return }
+        source.send(.togglePlayPause, current: info)
     }
 
-    func nextTrack() { guard active, info != nil else { return }; source.send(.next, current: info) }
-    func previousTrack() { guard active, info != nil else { return }; source.send(.previous, current: info) }
+    func nextTrack() { guard active, let info else { return }; source.send(.next, current: info) }
+    func previousTrack() { guard active, let info else { return }; source.send(.previous, current: info) }
 
     func seek(to seconds: Double) {
         guard active, let current = info, let value = NowPlayingTiming.position(seconds) else { return }
-        let position = min(value, current.playableDuration ?? value)
-        info?.elapsed = position
-        info?.timestamp = .now
-        source.send(.seek(position), current: info)
+        source.send(.seek(min(value, current.playableDuration ?? value)), current: current)
     }
 
     func toggleShuffle() {
-        guard active, info != nil else { return }
-        let on = !(info?.shuffleOn ?? false)
-        info?.shuffleMode = on ? 3 : 1
-        source.send(.shuffle(on), current: info)
+        guard active, let info, info.canShuffle else { return }
+        source.send(.shuffle(!info.shuffleOn), current: info)
     }
 
     func cycleRepeat() {
-        guard active, info != nil else { return }
-        let next = info.map(NowPlayingParser.nextRepeatMode(for:)) ?? 3
-        info?.repeatMode = next
-        source.send(.repeatMode(next), current: info)
+        guard active, let info, info.canRepeat else { return }
+        source.send(.repeatMode(NowPlayingParser.nextRepeatMode(for: info)), current: info)
     }
 
     // MARK: Helpers

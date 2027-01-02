@@ -148,7 +148,7 @@ final class NotchModel {
         + Self.settingsScrollPadding + settingsBottomInset
     }
     var settingsBodyHeight: CGFloat {
-        let maximum = max(100, min(422, 460 - notchSize.height))
+        let maximum = min(422, panelConstraints.bodyHeight(notchHeight: notchSize.height))
         guard let measured = settingsPaneHeights[settingsTab] else {
             return min(maximum, settingsTab.bodyHeight)
         }
@@ -176,6 +176,7 @@ final class NotchModel {
     var liquidGrowing = true
     var peekKind: PeekKind = .charging
     var notchSize = CGSize(width: 185, height: 32)
+    var panelConstraints = PanelConstraints.desktop
     var battery: BatteryInfo?
     /// The explicit Settings demo affects only the timed peek presentation.
     /// The real battery model and all notification bookkeeping remain separate.
@@ -195,7 +196,7 @@ final class NotchModel {
     }
 
     private func chargingShellWidth(_ layout: ChargingBannerLayout) -> CGFloat {
-        layout.shellWidth(hardwareWidth: notchSize.width, edgeInset: Self.edgeInset, maximumWidth: Self.maxWidth)
+        layout.shellWidth(hardwareWidth: notchSize.width, edgeInset: Self.edgeInset, maximumWidth: panelConstraints.maxBodyWidth)
     }
     static let chargingBannerHeight: CGFloat = 28
     static let chargingWingWidth: CGFloat = 100
@@ -250,8 +251,8 @@ final class NotchModel {
             if liveMusicSession { nowPlaying.stop() }
             pendingMirrorStart = nil
             mirrorRequest = nil
-            openWork?.cancel(); openWork = nil
-            collapseWork?.cancel(); collapseWork = nil
+            cancelHoverOpen()
+            cancelHoverClose()
             cancelChargingPreview()
             #if NOTCHWHO_EXTENSION
             notchWhoHold?.cancel(); notchWhoHold = nil
@@ -309,6 +310,7 @@ final class NotchModel {
     @ObservationIgnored private var batteryPeekToken: UUID?
     @ObservationIgnored private var openWork: DispatchWorkItem?
     @ObservationIgnored private var collapseWork: DispatchWorkItem?
+    @ObservationIgnored private var hoverDelays = HoverDelayPolicy()
     @ObservationIgnored private var peekWork: DispatchWorkItem?
     // Explicitly separate preview work from the real battery timer.
     @ObservationIgnored private var chargingPreviewGeneration: UUID?
@@ -377,7 +379,9 @@ final class NotchModel {
 
     // MARK: Geometry for each state
 
-    var size: CGSize {
+    var size: CGSize { panelConstraints.clamp(preferredSize) }
+
+    private var preferredSize: CGSize {
         switch state {
         case .collapsed:
             if musicActive {
@@ -405,7 +409,7 @@ final class NotchModel {
             switch page {
             case .home:
                 // The notch grows to fit your widgets (up to what fits on screen).
-                let fit = max(width, min(homeContentWidth, Self.maxWidth))
+                let fit = max(width, min(homeContentWidth, panelConstraints.maxBodyWidth))
                 return CGSize(width: fit, height: notchSize.height + homeBodyHeight)
             case .mirror:
                 return CGSize(width: width, height: notchSize.height + Preferences.mirrorHeight)
@@ -445,11 +449,22 @@ final class NotchModel {
         max(widgetsWidth, homeWidgets.isEmpty ? 200 : 0) + mirrorSlotWidth + 2 * Self.edgeInset
     }
 
-    /// Widgets shrink a little if they don't all fit.
+    var widgetViewportWidth: CGFloat { max(0, size.width - 2 * Self.edgeInset - mirrorSlotWidth) }
+
+    /// Subtract the actual unscaled spacing first. Keep existing cards at
+    /// a readable minimum; if they still don't fit, the board scrolls.
     var widgetScale: CGFloat {
-        let available = size.width - 2 * Self.edgeInset - mirrorSlotWidth
-        return widgetsWidth > available && widgetsWidth > 0 ? max(available / widgetsWidth, 0.5) : 1
+        let widths = homeWidgets.map(\.width).reduce(0, +)
+        let gaps = CGFloat(max(homeWidgets.count - 1, 0)) * Self.widgetSpacing
+        return widths > 0 ? max(0.5, min(1, (widgetViewportWidth - gaps) / widths)) : 1
     }
+
+    var widgetStripWidth: CGFloat {
+        homeWidgets.map(\.width).reduce(0, +) * widgetScale
+        + CGFloat(max(homeWidgets.count - 1, 0)) * Self.widgetSpacing
+    }
+
+    var widgetRowOverflows: Bool { widgetStripWidth > widgetViewportWidth + 0.5 }
 
     private var homeBodyHeight: CGFloat {
         var body = max(prefs.expandedHeight, 118)
@@ -457,7 +472,7 @@ final class NotchModel {
         // Pressing the mirror makes the notch grow to fit the live tile.
         if tinyMirrorLive { body = max(body, Self.mirrorTileSize + 4 + Self.edgeInset) }
         if isEditing { body += Self.editBarHeight + Self.editBarGap }
-        return body
+        return min(body, panelConstraints.bodyHeight(notchHeight: notchSize.height))
     }
 
     /// Height of the widget row (the notch body minus the edge gaps).
@@ -468,7 +483,7 @@ final class NotchModel {
     func canAddWidget(_ kind: WidgetKind) -> Bool {
         guard layouts.canAdd(kind) else { return false }
         let w = WidgetConfig(kind: kind).width
-        return homeContentWidth + w + Self.widgetSpacing <= Self.maxWidth
+        return homeContentWidth + w + Self.widgetSpacing <= panelConstraints.maxBodyWidth
     }
 
     func canRestoreNote(size: WidgetSize) -> Bool {
@@ -484,6 +499,7 @@ final class NotchModel {
 
     func setEditing(_ on: Bool) {
         guard on != isEditing else { return }
+        if on { cancelHoverClose() }
         if on && page != .home { show(.home) }
         morph(openAnimation) { isEditing = on }
         if !on {
@@ -493,6 +509,7 @@ final class NotchModel {
     }
 
     func setTyping(_ on: Bool) {
+        if on { cancelHoverClose() }
         isTyping = on
         if !on && !isHovering && !isEditing && state == .expanded { scheduleCollapse(after: prefs.closeDelay) }
     }
@@ -545,6 +562,21 @@ final class NotchModel {
 
     // MARK: Hover
 
+    private var hoverFacts: HoverDelayPolicy.Facts {
+        .init(allowed: captureAvailability.isAllowed, expanded: state == .expanded,
+              hovering: isHovering, sticky: isSticky, draggingOut: draggingOut)
+    }
+
+    private func cancelHoverOpen() {
+        hoverDelays.cancel(.open)
+        openWork?.cancel(); openWork = nil
+    }
+
+    private func cancelHoverClose() {
+        hoverDelays.cancel(.close)
+        collapseWork?.cancel(); collapseWork = nil
+    }
+
     func hoverBegan() {
         guard captureAvailability.isAllowed else { return }
         isHovering = true
@@ -554,12 +586,15 @@ final class NotchModel {
             guard isHovering else { return }
         }
         Sounds.warmUp()
-        collapseWork?.cancel(); collapseWork = nil
+        cancelHoverClose()
         guard state != .expanded, openWork == nil else { return }
+        let token = hoverDelays.request(.open)
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            let facts = self.hoverFacts
+            guard let permitted = self.hoverDelays.consume(.open, token: token, facts: facts) else { return }
             self.openWork = nil
-            self.expand()
+            if permitted { self.expand() }
         }
         openWork = work
         if prefs.openDelay <= 0 {
@@ -571,7 +606,7 @@ final class NotchModel {
 
     func hoverEnded() {
         isHovering = false
-        openWork?.cancel(); openWork = nil
+        cancelHoverOpen()
         guard captureAvailability.isAllowed else { return }
         if draggingOut { return }       // closes after you drop it somewhere
         // Settings, arranging and typing stay open until you click elsewhere.
@@ -604,7 +639,8 @@ final class NotchModel {
     }
 
     private func collapseNow() {
-        collapseWork?.cancel(); collapseWork = nil
+        cancelHoverOpen()
+        cancelHoverClose()
         closeMirrorCapture()
         morph(closeAnimation) {
             state = isPeeking ? .peek : .collapsed
@@ -620,9 +656,15 @@ final class NotchModel {
     }
 
     private func scheduleCollapse(after delay: Double) {
+        guard hoverFacts.allows(.close) else { return }
+        cancelHoverClose()
+        let token = hoverDelays.request(.close)
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            self.collapseNow()
+            let facts = self.hoverFacts
+            guard let permitted = self.hoverDelays.consume(.close, token: token, facts: facts) else { return }
+            self.collapseWork = nil
+            if permitted { self.collapseNow() }
         }
         collapseWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -709,6 +751,7 @@ final class NotchModel {
 
     func show(_ page: ExpandedPage) {
         guard captureAvailability.isAllowed else { return }
+        if page == .settings { cancelHoverClose() }
         if page == .mirror && self.page != .mirror {
             if tinyMirrorLive {
                 closeMirrorCapture()
@@ -737,6 +780,9 @@ final class NotchModel {
     func fileDragEntered() {
         guard captureAvailability.isAllowed else { return }
         hoverBegan()
+        guard isHovering else { return }
+        cancelHoverOpen()
+        if state != .expanded { expand() }
         if page != .shelf { show(.shelf) }
     }
 
@@ -748,7 +794,10 @@ final class NotchModel {
         return ok
     }
 
-    func dragOutBegan() { draggingOut = true }
+    func dragOutBegan() {
+        cancelHoverClose()
+        draggingOut = true
+    }
 
     /// Mouse button released anywhere (from the panel's event monitor).
     func mouseUp() {
@@ -1033,10 +1082,8 @@ final class NotchModel {
         guard canStartChargingPreview else { return false }
         cancelChargingPreview()
         let wasExpanded = state == .expanded
-        openWork?.cancel()
-        openWork = nil
-        collapseWork?.cancel()
-        collapseWork = nil
+        cancelHoverOpen()
+        cancelHoverClose()
         if wasExpanded {
             collapseNow()
             chargingGeometryChanged?()

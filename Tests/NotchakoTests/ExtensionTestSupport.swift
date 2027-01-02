@@ -42,6 +42,11 @@ final class RecordingBackend: ExtensionHostBackend {
         sent.append((id, command, replaceable))
         return delivers
     }
+    func sendConnected(_ command: ExtensionCommand, to id: ExtensionIdentifier) -> Bool {
+        guard delivers, preferences[id] == .enabled else { return false }
+        sent.append((id, command, false))
+        return true
+    }
     func open(_ id: ExtensionIdentifier, settings: Bool) { opened.append((id, settings)) }
     func reportSchemaFailure(for id: ExtensionIdentifier) { schemaFailures.append(id) }
 

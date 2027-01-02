@@ -262,14 +262,31 @@ import NotchWhoContract
         await harness.tearDown()
     }
 
-    @Test func commandsSentWhileStartingArriveInOrder() async throws {
+    @Test func momentaryPlaybackCommandsNeverQueueForConnection() async throws {
         let (harness, companion) = try await audioHarness()
         let live = harness.host.liveAudio
-        live.start { _, _ in }
+        var current: NowPlayingInfo?
+        live.start { info, _ in current = info }
+        let raw = try ExtensionCommand(PlaybackCommand(action: .next))
+        #expect(!harness.backend.sendConnected(raw, to: audio.id))
         live.send(.next, current: nil)
         live.send(.previous, current: nil)
+        #expect(await eventually { live.isConnected })
+        await settle()
+        #expect(companion.received(PlaybackCommand.self).isEmpty)
+        // A fresh, observed track and a connected transport are both needed.
+        let snapshot = NowPlayingSnapshot(title: "Fixture", artist: "", album: "", bundleIdentifier: "fixture",
+                                          applicationBundleIdentifier: "fixture", playing: true, rate: 1,
+                                          duration: 10, elapsed: 1, timestamp: nil, shuffleMode: 1,
+                                          repeatMode: 1, supportedCommands: [])
+        try companion.send(NowPlayingEvent(info: snapshot))
+        #expect(await eventually { current?.title == "Fixture" })
+        live.send(.next, current: current)
+        live.send(.previous, current: current)
         #expect(await eventually { companion.received(PlaybackCommand.self).count == 2 })
         #expect(companion.received(PlaybackCommand.self).map(\.action) == [.next, .previous])
+        harness.host.setCapturePresentationAllowed(false)
+        #expect(!harness.backend.sendConnected(raw, to: audio.id))
         await harness.tearDown()
     }
     #else
