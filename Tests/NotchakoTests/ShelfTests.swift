@@ -16,7 +16,14 @@ import Testing
 
     // Test files live in a temporary folder, so most tests turn off the temp-file copying.
     private func shelf(keepTemp: Bool = false) -> ShelfStore {
-        ShelfStore(store: defaults, folder: dir.appendingPathComponent("Shelf"), keepsTemporaryFiles: keepTemp)
+        var io = ShelfIO.live
+        io.thumbnail = nil
+        let recovery = dir.appendingPathComponent("Recovered")
+        io.trash = { source in
+            try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: source, to: recovery.appendingPathComponent(source.lastPathComponent))
+        }
+        return ShelfStore(store: defaults, folder: dir.appendingPathComponent("Shelf"), keepsTemporaryFiles: keepTemp, io: io)
     }
 
     @Test func renamedOrMovedFilesStayOnTheShelf() throws {
@@ -83,15 +90,19 @@ import Testing
         #expect(s.isOwned(url))
         s.clear()
         #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(try Data(contentsOf: dir.appendingPathComponent("Recovered/photo.png")) == Data([0x89, 0x50]))
     }
 
-    @Test func filesMovedElsewhereDisappearFromTheShelf() throws {
+    @Test func missingFilesStayOnShelfForRetry() throws {
         let a = try makeFile("moved.txt")
         let s = shelf()
         s.add([a])
         try FileManager.default.removeItem(at: a)
         s.prune()
-        #expect(s.items.isEmpty)
+        #expect(s.items.count == 1)
+        #expect(s.items.first?.isAvailable == false)
+        #expect(s.access(s.items[0]) == nil)
+        #expect(shelf().items.first?.isAvailable == false) // missing reference survives restart
     }
 
     @Test func dragProviderGivesTheFullFile() throws {

@@ -1,26 +1,52 @@
 import AppKit
+import Darwin
 import QuickLookThumbnailing
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One thing on the shelf: always a real file on disk, so dragging it back
-/// out gives you the full original file.
-struct ShelfItem: Identifiable, Equatable {
-    let url: URL
-    /// A macOS "bookmark" to the file: still finds it after it's renamed or moved.
-    var bookmark: Data?
-    var id: URL { url }
-    var name: String { url.lastPathComponent }
+/// A generated file is only ours while both its original managed location and
+/// its non-followed filesystem identity still match. Never infer provenance
+/// from a directory name, including for legacy records.
+struct ShelfFileIdentity: Codable, Equatable {
+    let device: Int64
+    let inode: UInt64
+    let birthSeconds: Int64
+    let birthNanos: Int64
+    let originalPath: String
+    let parentPath: String
 
-    init(url: URL, bookmark: Data? = nil) {
-        self.url = url
-        self.bookmark = bookmark ?? (try? url.bookmarkData(options: Self.createOptions,
-                                                           includingResourceValuesForKeys: nil, relativeTo: nil))
+    static func read(_ url: URL) -> Self? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0,
+              (info.st_mode & S_IFMT == S_IFREG || info.st_mode & S_IFMT == S_IFDIR) else { return nil }
+        return Self(device: Int64(info.st_dev), inode: UInt64(info.st_ino),
+                    birthSeconds: Int64(info.st_birthtimespec.tv_sec), birthNanos: Int64(info.st_birthtimespec.tv_nsec),
+                    originalPath: url.standardizedFileURL.path,
+                    parentPath: url.deletingLastPathComponent().resolvingSymlinksInPath().path)
     }
 
-    /// The Mac App Store build runs in Apple's sandbox, where a file you
-    /// dropped can only be opened again after a restart through a
-    /// "security-scoped" bookmark.
+    func matches(_ url: URL, in folder: URL) -> Bool {
+        url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path
+            && parentPath == folder.resolvingSymlinksInPath().path
+            && Self.read(url) == self
+    }
+}
+
+struct ShelfItem: Identifiable, Equatable, Codable {
+    let id: UUID
+    var url: URL
+    var bookmark: Data?
+    var generatedIdentity: ShelfFileIdentity?
+    var isAvailable: Bool
+    var isGenerated: Bool { generatedIdentity != nil }
+    var name: String { url.lastPathComponent }
+
+    init(url: URL, bookmark: Data? = nil, id: UUID = UUID(), generatedIdentity: ShelfFileIdentity? = nil,
+         isAvailable: Bool = true) {
+        self.id = id; self.url = url; self.bookmark = bookmark
+        self.generatedIdentity = generatedIdentity; self.isAvailable = isAvailable
+    }
+
     #if APPSTORE
     static let createOptions: URL.BookmarkCreationOptions = [.withSecurityScope]
     static let resolveOptions: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI, .withoutMounting]
@@ -28,114 +54,222 @@ struct ShelfItem: Identifiable, Equatable {
     static let createOptions: URL.BookmarkCreationOptions = []
     static let resolveOptions: URL.BookmarkResolutionOptions = [.withoutUI, .withoutMounting]
     #endif
+}
 
-    /// Files the sandbox has already opened for us this session.
-    @MainActor private static var accessing: Set<String> = []
+/// Retaining a lease keeps the exact URL used to start access alive until the
+/// last consumer (store, native drag, sharing service or thumbnail) is done.
+final class ShelfAccessLease {
+    let url: URL
+    private let end: (() -> Void)?
+    private let lock = NSLock()
+    private var operationCount = 0
+    var hasActiveOperation: Bool { lock.lock(); defer { lock.unlock() }; return operationCount > 0 }
+    func operation() -> ShelfAccessLease {
+        lock.lock(); operationCount += 1; lock.unlock()
+        return ShelfAccessLease(url: url, end: { [self] in
+            lock.lock(); operationCount -= 1; lock.unlock()
+        })
+    }
+    init(url: URL, end: (() -> Void)? = nil) { self.url = url; self.end = end }
+    deinit { end?() }
 
-    /// Where the file is now, following renames and moves.
-    @MainActor func resolved() -> ShelfItem? {
-        if Self.accessing.contains(url.path) || bookmark == nil || !Self.createOptions.contains(.withSecurityScope),
-           FileManager.default.fileExists(atPath: url.path) {
-            return self
-        }
-        guard let bookmark else { return nil }
-        var stale = false
-        guard let found = try? URL(resolvingBookmarkData: bookmark, options: Self.resolveOptions,
-                                   relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
-        if Self.createOptions.contains(.withSecurityScope), found.startAccessingSecurityScopedResource() {
-            Self.accessing.insert(found.standardizedFileURL.path)
-        }
-        guard FileManager.default.fileExists(atPath: found.path) else { return nil }
-        return ShelfItem(url: found.standardizedFileURL, bookmark: stale ? nil : bookmark)
+    static func acquire(_ url: URL) -> ShelfAccessLease? { ShelfIO.live.lease(url) }
+}
+
+/// File/OS seams keep tests entirely synthetic; no real Trash or permission request.
+private final class WeakShelfLease {
+    weak var value: ShelfAccessLease?
+    init(_ value: ShelfAccessLease) { self.value = value }
+}
+
+struct ShelfIO {
+    var securityScoped: Bool
+    var start: (URL) -> Bool
+    var stop: (URL) -> Void
+    var readable: (URL) -> Bool
+    var resolve: (Data) -> (URL, Bool)?
+    var bookmark: (URL) -> Data?
+    var trash: (URL) throws -> Void
+    var thumbnail: ((URL, @escaping (NSImage?) -> Void) -> Void)?
+
+    static var live: ShelfIO {
+        ShelfIO(securityScoped: ShelfItem.createOptions.contains(.withSecurityScope),
+                start: { $0.startAccessingSecurityScopedResource() }, stop: { $0.stopAccessingSecurityScopedResource() },
+                readable: { FileManager.default.fileExists(atPath: $0.path) && FileManager.default.isReadableFile(atPath: $0.path) },
+                resolve: { data in
+                    var stale = false
+                    guard let url = try? URL(resolvingBookmarkData: data, options: ShelfItem.resolveOptions,
+                                             relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+                    return (url, stale)
+                }, bookmark: { try? $0.bookmarkData(options: ShelfItem.createOptions, includingResourceValuesForKeys: nil, relativeTo: nil) },
+                trash: { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) },
+                thumbnail: { url, done in
+                    let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 96, height: 96),
+                                                               scale: 2, representationTypes: .thumbnail)
+                    QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in done(rep?.nsImage) }
+                })
+    }
+
+    func lease(_ url: URL) -> ShelfAccessLease? {
+        let didStart = securityScoped && start(url)
+        guard readable(url) else { if didStart { stop(url) }; return nil }
+        let stop = self.stop
+        return ShelfAccessLease(url: url, end: didStart ? { stop(url) } : nil)
     }
 }
 
-/// The shelf: files you drop on the notch, kept until you remove them, even
-/// after quitting the app or restarting the Mac. Everything stays on this Mac.
-///
-/// Your files stay where they are (the shelf just remembers them, and follows
-/// them if you rename or move them). Things that aren't files yet, like an
-/// image dragged from a web page, and files sitting in temporary folders that
-/// macOS empties on restart, are saved into Notchako's own shelf folder.
-@Observable
-@MainActor
-final class ShelfStore {
+struct ShelfResolvedDrop {
+    let url: URL
+    let generated: Bool
+    /// Capture ownership at the point of creation, before asynchronous delivery.
+    let identity: ShelfFileIdentity?
+    let accessLease: ShelfAccessLease?
+    init(url: URL, generated: Bool, accessLease: ShelfAccessLease? = nil) {
+        self.url = url; self.generated = generated; self.accessLease = accessLease
+        identity = generated ? ShelfFileIdentity.read(url) : nil
+    }
+}
+
+private struct ShelfState: Codable {
+    let version: Int
+    let items: [ShelfItem]
+}
+
+@Observable @MainActor final class ShelfStore {
     private(set) var items: [ShelfItem] = []
     private(set) var thumbnails: [URL: NSImage] = [:]
-
+    private(set) var lastError: String?
     @ObservationIgnored private let store: UserDefaults
-    /// Where dropped images/text that aren't files yet are saved.
+    @ObservationIgnored private let io: ShelfIO
+    @ObservationIgnored private var leases: [UUID: ShelfAccessLease] = [:]
+    @ObservationIgnored private var operationBases: [UUID: [WeakShelfLease]] = [:]
+    @ObservationIgnored private var writable = true
     let folder: URL
-
+    @ObservationIgnored let keepsTemporaryFiles: Bool
+    static let stateKey = "shelfStateV1"
     nonisolated static let supportFolder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     nonisolated static let defaultFolder = supportFolder.appendingPathComponent("\(EditionStorage.folderName)/Shelf", isDirectory: true)
-
-    /// Types the notch accepts when you drop something on it.
     static let dropTypes: [UTType] = [.fileURL, .image, .url, .plainText]
 
-    /// Copy files from temporary folders so they survive a restart.
-    @ObservationIgnored let keepsTemporaryFiles: Bool
-
-    init(store: UserDefaults = EditionStorage.preferences, folder: URL = ShelfStore.defaultFolder, keepsTemporaryFiles: Bool = true) {
-        self.store = store
-        self.folder = folder
-        self.keepsTemporaryFiles = keepsTemporaryFiles
-        let paths = store.stringArray(forKey: "shelfItems") ?? []
-        let bookmarks = store.array(forKey: "shelfBookmarks") as? [Data] ?? []
-        items = paths.enumerated().map { i, path in
-            ShelfItem(url: URL(fileURLWithPath: path), bookmark: i < bookmarks.count ? bookmarks[i] : nil)
+    init(store: UserDefaults = EditionStorage.preferences, folder: URL = ShelfStore.defaultFolder,
+         keepsTemporaryFiles: Bool = true, io: ShelfIO = .live) {
+        self.store = store; self.folder = folder; self.keepsTemporaryFiles = keepsTemporaryFiles; self.io = io
+        if let raw = store.object(forKey: Self.stateKey) {
+            guard let data = raw as? Data, let state = try? JSONDecoder().decode(ShelfState.self, from: data),
+                  state.version == 1, Set(state.items.map(\.id)).count == state.items.count,
+                  state.items.allSatisfy({ $0.url.isFileURL }) else {
+                writable = false; lastError = "Saved shelf could not be read. Nothing was changed."; return
+            }
+            items = state.items
+        } else {
+            let paths = store.stringArray(forKey: "shelfItems") ?? []
+            let bookmarks = store.array(forKey: "shelfBookmarks") as? [Data] ?? []
+            items = paths.enumerated().map { i, path in
+                let bookmark = i < bookmarks.count && !bookmarks[i].isEmpty ? bookmarks[i] : nil
+                return ShelfItem(url: URL(fileURLWithPath: path), bookmark: bookmark, isAvailable: false)
+            }
         }
         prune()
         save()
-        items.forEach(makeThumbnail)
     }
 
-    // MARK: Adding and removing
+    func add(_ urls: [URL]) { addResolved(urls.map { ShelfResolvedDrop(url: $0, generated: false) }) }
 
-    func add(_ urls: [URL]) {
-        for url in urls where url.isFileURL {
-            var url = url.standardizedFileURL
-            guard FileManager.default.fileExists(atPath: url.path) else { continue }
-            // macOS empties temporary folders, so keep our own copy.
-            if keepsTemporaryFiles && Self.isTemporary(url) && !isOwned(url),
-               let copy = Self.copyUnique(url, into: folder) {
-                url = copy
+    private func addResolved(_ drops: [ShelfResolvedDrop]) {
+        guard writable else { return }
+        lastError = nil
+        for drop in drops where drop.url.isFileURL {
+            var url = drop.url.standardizedFileURL
+            guard !items.contains(where: { $0.url == url }) else { continue }
+            guard let sourceLease = drop.accessLease ?? io.lease(drop.url) else {
+                lastError = "Could not access a dropped file; its original was not changed."; continue
+            }
+            // Internal references are never copied again, even when the shelf
+            // folder itself happens to live in a test/temp directory.
+            var identity = drop.identity.flatMap { $0.matches(url, in: folder) ? $0 : nil }
+            var held = sourceLease
+            if !drop.generated && keepsTemporaryFiles && Self.isTemporary(url),
+               url.deletingLastPathComponent().standardizedFileURL.path != folder.standardizedFileURL.path {
+                if let copy = Self.copyUnique(url, into: folder), let copyLease = io.lease(copy) {
+                    url = copy; identity = ShelfFileIdentity.read(copy); held = copyLease
+                } else { lastError = "Could not keep a temporary file; its original was not changed." }
             }
             guard !items.contains(where: { $0.url == url }) else { continue }
-            let item = ShelfItem(url: url)
-            items.append(item)
+            let item = ShelfItem(url: url, bookmark: io.bookmark(held.url), generatedIdentity: identity)
+            items.append(item); leases[item.id] = held
             makeThumbnail(item)
         }
         save()
     }
 
-    /// Saves raw data (e.g. an image from a web page) as a file, then shelves it.
-    @discardableResult
-    func addData(_ data: Data, name: String) -> URL? {
-        guard let url = Self.writeUnique(data, name: name, in: folder) else { return nil }
-        add([url])
-        return url
+    @discardableResult func addData(_ data: Data, name: String) -> URL? {
+        guard writable, let url = Self.writeUnique(data, name: name, in: folder) else { return nil }
+        addResolved([ShelfResolvedDrop(url: url, generated: true)])
+        return items.contains(where: { $0.url == url }) ? url : nil
     }
 
     func remove(_ item: ShelfItem) {
-        items.removeAll { $0 == item }
-        thumbnails[item.url] = nil
-        // Only delete files Notchako made itself, never your own files.
-        if isOwned(item.url) { try? FileManager.default.removeItem(at: item.url) }
+        guard writable else { return }
+        lastError = nil
+        removeRecord(item.id)
         save()
     }
 
-    func clear() { items.forEach(remove) }
-
-    /// Follows files that were renamed or moved, and drops ones that were deleted.
-    func prune() {
-        let before = items
-        items = items.compactMap { $0.resolved() }
-        for item in items where before.first(where: { $0.url == item.url }) == nil { makeThumbnail(item) }
-        if items != before { save() }
+    private func removeRecord(_ id: UUID) {
+        guard writable, let item = items.first(where: { $0.id == id }) else { return }
+        if let identity = item.generatedIdentity, identity.matches(item.url, in: folder) {
+            guard leases[id]?.hasActiveOperation != true,
+                  !(operationBases[id]?.contains { $0.value?.hasActiveOperation == true } ?? false) else {
+                lastError = "This shelf copy is in use. Try removing it after the transfer finishes."; return
+            }
+            do { try io.trash(item.url) }
+            catch { lastError = "Could not move a shelf copy to Trash. It was kept."; return }
+        }
+        items.removeAll { $0.id == id }
+        thumbnails[item.url] = nil
+        leases[item.id] = nil
+        operationBases[item.id] = nil
     }
 
-    /// Folders macOS clears out (on restart or now and then).
+    func clear() {
+        guard writable else { return }
+        lastError = nil
+        for id in items.map(\.id) { removeRecord(id) }
+        save()
+    }
+
+    /// Retry missing/offline/revoked references without silently forgetting any row.
+    func prune() {
+        guard writable else { return }
+        for index in items.indices {
+            let old = items[index]
+            var item = old
+            let resolved = old.bookmark.flatMap(io.resolve)
+            let candidate = resolved?.0 ?? old.url
+            // A failed bookmark may denote an unavailable volume or moved file.
+            // Do not silently bind to an unrelated replacement at the old path.
+            let existing = leases[old.id]
+            let lease: ShelfAccessLease?
+            if old.bookmark != nil && resolved == nil && old.generatedIdentity?.matches(old.url, in: folder) != true {
+                lease = nil
+            } else if let existing, existing.url.standardizedFileURL == candidate.standardizedFileURL, io.readable(existing.url) {
+                lease = existing
+            } else { lease = io.lease(candidate) }
+            if let lease {
+                item.url = candidate.standardizedFileURL; item.isAvailable = true
+                leases[item.id] = lease
+                if old.bookmark == nil || resolved?.1 == true { item.bookmark = io.bookmark(lease.url) ?? old.bookmark }
+                if let identity = item.generatedIdentity, !identity.matches(item.url, in: folder) { item.generatedIdentity = nil }
+            } else {
+                item.isAvailable = false; leases[item.id] = nil
+            }
+            items[index] = item
+            if old.url != item.url || !item.isAvailable { thumbnails[old.url] = nil }
+            if item.isAvailable && thumbnails[item.url] == nil { makeThumbnail(item) }
+        }
+        save()
+    }
+
     nonisolated static func isTemporary(_ url: URL) -> Bool {
         let path = url.resolvingSymlinksInPath().path
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -145,85 +279,116 @@ final class ShelfStore {
         return roots.contains { path.hasPrefix($0) } || path.contains("/Library/Containers/") && path.contains("/tmp/")
     }
 
-    /// Copies a file into `folder`, adding " 2", " 3"… instead of overwriting.
-    nonisolated static func copyUnique(_ source: URL, into folder: URL) -> URL? {
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var url = folder.appendingPathComponent(source.lastPathComponent)
-        let base = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
-        var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            let name = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
-            url = folder.appendingPathComponent(name)
-            n += 1
+    /// Materialize into an exclusive private staging directory, then atomically
+    /// publish on the same filesystem with RENAME_EXCL. No check-then-write,
+    /// even across concurrent callbacks, processes, or pre-existing symlinks.
+    private nonisolated static func unique(_ name: String, in folder: URL, operation: (URL) throws -> Void) -> URL? {
+        let clean = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let safe = clean.isEmpty || clean == "." || clean == ".." ? "Item" : clean
+        let stage = folder.appendingPathComponent(".notchako-stage-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        } catch { return nil }
+        let stageIdentity = ShelfFileIdentity.read(stage)
+        defer { if stageIdentity?.matches(stage, in: folder) == true { try? FileManager.default.removeItem(at: stage) } }
+        let staged = stage.appendingPathComponent("payload")
+        do { try operation(staged) } catch { return nil }
+        let base = (safe as NSString).deletingPathExtension, ext = (safe as NSString).pathExtension
+        for n in 1...10_000 {
+            let stem = n == 1 ? base : "\(base) \(n)"
+            let url = folder.appendingPathComponent(ext.isEmpty ? stem : "\(stem).\(ext)")
+            if renamex_np(staged.path, url.path, UInt32(RENAME_EXCL)) == 0 { return url }
+            guard errno == EEXIST else { return nil }
         }
-        return (try? FileManager.default.copyItem(at: source, to: url)) != nil ? url : nil
+        return nil
+    }
+
+    nonisolated static func copyUnique(_ source: URL, into folder: URL) -> URL? {
+        unique(source.lastPathComponent, in: folder) { try FileManager.default.copyItem(at: source, to: $0) }
+    }
+
+    nonisolated static func writeUnique(_ data: Data, name: String, in folder: URL) -> URL? {
+        unique(name, in: folder) { try data.write(to: $0, options: .withoutOverwriting) }
     }
 
     func isOwned(_ url: URL) -> Bool {
-        url.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/")
+        items.contains { $0.url.standardizedFileURL.path == url.standardizedFileURL.path && $0.generatedIdentity?.matches(url, in: folder) == true }
     }
 
-    /// Saved on this Mac only (Notchako's settings file), right away.
     private func save() {
-        store.set(items.map(\.url.path), forKey: "shelfItems")
-        store.set(items.map { $0.bookmark ?? Data() }, forKey: "shelfBookmarks")
+        guard writable, let data = try? JSONEncoder().encode(ShelfState(version: 1, items: items)) else { return }
+        store.set(data, forKey: Self.stateKey)
+        // Legacy arrays remain untouched as a conservative recovery source.
     }
 
-    // MARK: Actions
+    func access(_ item: ShelfItem) -> ShelfAccessLease? {
+        guard writable else { return nil }
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { lastError = "This item is no longer on the shelf."; return nil }
+        guard items[index].isAvailable, let lease = leases[item.id], io.readable(lease.url) else {
+            items[index].isAvailable = false
+            thumbnails[items[index].url] = nil
+            leases[item.id] = nil
+            lastError = "This file is currently unavailable. It was kept on the shelf."
+            save(); return nil
+        }
+        lastError = nil
+        var activeBases = (operationBases[item.id] ?? []).filter { $0.value?.hasActiveOperation == true }
+        if !activeBases.contains(where: { $0.value === lease }) { activeBases.append(WeakShelfLease(lease)) }
+        operationBases[item.id] = activeBases
+        return lease.operation()
+    }
 
-    func open(_ item: ShelfItem) { NSWorkspace.shared.open(item.url) }
-    func reveal(_ item: ShelfItem) { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
+    func open(_ item: ShelfItem) {
+        if let lease = access(item), !NSWorkspace.shared.open(lease.url) { lastError = "Could not open this file." }
+    }
+    func reveal(_ item: ShelfItem) { if let lease = access(item) { NSWorkspace.shared.activateFileViewerSelecting([lease.url]) } }
     func copy(_ item: ShelfItem) {
+        guard let lease = access(item) else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.writeObjects([item.url as NSURL])
+        if !NSPasteboard.general.writeObjects([lease.url as NSURL]) { lastError = "Could not copy this file reference." }
     }
-
-    /// For dragging an item back out: hands over the real file.
     func dragProvider(for item: ShelfItem) -> NSItemProvider {
-        NSItemProvider(contentsOf: item.url) ?? NSItemProvider()
+        guard let lease = access(item) else { return NSItemProvider() }
+        return NSItemProvider(contentsOf: lease.url) ?? NSItemProvider()
     }
 
-    // MARK: Dropping in
-
-    /// Accepts files, images, links and text dropped on the notch.
     func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        Self.resolveFiles(providers, savingInto: folder) { [weak self] urls in self?.add(urls) }
+        guard writable else { return false }
+        return Self.resolveDrop(providers, savingInto: folder) { [weak self] drops in self?.addResolved(drops) }
     }
 
-    /// Turns whatever was dropped into real files. Files are used as they are;
-    /// images, links and text are saved into `folder` first. Calls `done` once,
-    /// on the main thread, with everything that worked. Returns false if
-    /// nothing usable was dropped.
-    @discardableResult
-    nonisolated static func resolveFiles(_ providers: [NSItemProvider], savingInto folder: URL,
-                             done: @escaping @MainActor ([URL]) -> Void) -> Bool {
-        let group = DispatchGroup()
-        let lock = NSLock()
-        var urls: [URL] = []
-        func found(_ url: URL?) {
-            if let url { lock.lock(); urls.append(url); lock.unlock() }
+    @discardableResult nonisolated static func resolveFiles(_ providers: [NSItemProvider], savingInto folder: URL,
+                                                             done: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        resolveDrop(providers, savingInto: folder) { done($0.map(\.url)) }
+    }
+
+    @discardableResult nonisolated static func resolveDrop(_ providers: [NSItemProvider], savingInto folder: URL,
+                                                           done: @escaping @MainActor ([ShelfResolvedDrop]) -> Void) -> Bool {
+        let group = DispatchGroup(), lock = NSLock()
+        var drops: [ShelfResolvedDrop] = []
+        func found(_ drop: ShelfResolvedDrop?) {
+            if let drop { lock.lock(); drops.append(drop); lock.unlock() }
             group.leave()
         }
-        func save(_ data: Data, _ name: String) -> URL? { writeUnique(data, name: name, in: folder) }
-
+        func save(_ data: Data, _ name: String) -> ShelfResolvedDrop? {
+            writeUnique(data, name: name, in: folder).map { ShelfResolvedDrop(url: $0, generated: true) }
+        }
         var accepted = false
         for p in providers {
             if p.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
                 accepted = true; group.enter()
-                _ = p.loadObject(ofClass: URL.self) { url, _ in found(url) }
+                _ = p.loadObject(ofClass: URL.self) { url, _ in found(url.map { ShelfResolvedDrop(url: $0, generated: false, accessLease: ShelfAccessLease.acquire($0)) }) }
             } else if let type = p.registeredTypeIdentifiers.compactMap(UTType.init).first(where: { $0.conforms(to: .image) }) {
                 accepted = true; group.enter()
                 let name = filename(p.suggestedName ?? "Image", ext: type.preferredFilenameExtension ?? "png")
-                p.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                    found(data.flatMap { save($0, name) })
-                }
+                p.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in found(data.flatMap { save($0, name) }) }
             } else if p.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
                 accepted = true; group.enter()
                 _ = p.loadObject(ofClass: URL.self) { url, _ in
-                    // A web link becomes a .webloc file you can double-click.
-                    let plist = url.flatMap {
-                        try? PropertyListSerialization.data(fromPropertyList: ["URL": $0.absoluteString], format: .xml, options: 0)
-                    }
+                    let plist = url.flatMap { try? PropertyListSerialization.data(fromPropertyList: ["URL": $0.absoluteString], format: .xml, options: 0) }
                     found(plist.flatMap { save($0, filename(url?.host() ?? "Link", ext: "webloc")) })
                 }
             } else if p.canLoadObject(ofClass: String.self) {
@@ -235,23 +400,10 @@ final class ShelfStore {
             }
         }
         group.notify(queue: .main) {
-            let result = urls
+            lock.lock(); let result = drops; lock.unlock()
             MainActor.assumeIsolated { done(result) }
         }
         return accepted
-    }
-
-    /// Writes data to `folder/name`, adding " 2", " 3"… instead of overwriting.
-    nonisolated static func writeUnique(_ data: Data, name: String, in folder: URL) -> URL? {
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var url = folder.appendingPathComponent(name)
-        let base = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension
-        var n = 2
-        while FileManager.default.fileExists(atPath: url.path) {
-            url = folder.appendingPathComponent("\(base) \(n)").appendingPathExtension(ext)
-            n += 1
-        }
-        return (try? data.write(to: url)) != nil ? url : nil
     }
 
     nonisolated static func filename(_ name: String, ext: String) -> String {
@@ -261,18 +413,16 @@ final class ShelfStore {
         return (base as NSString).pathExtension.lowercased() == ext.lowercased() ? base : "\(base).\(ext)"
     }
 
-    // MARK: Thumbnails
-
-    /// Real previews for images, PDFs, videos…; the app icon for everything else.
     private func makeThumbnail(_ item: ShelfItem) {
+        guard let generate = io.thumbnail, item.isAvailable, let lease = leases[item.id] else { return }
         let url = item.url
         thumbnails[url] = NSWorkspace.shared.icon(forFile: url.path)
-        let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 96, height: 96),
-                                                   scale: 2, representationTypes: .thumbnail)
-        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
-            guard let image = rep?.nsImage else { return }
+        generate(lease.url) { [weak self, lease] image in
             Task { @MainActor in
-                if self.items.contains(where: { $0.url == url }) { self.thumbnails[url] = image }
+                _ = lease // Keep security scope through completion.
+                guard let self, let image,
+                      self.items.contains(where: { $0.id == item.id && $0.url == url && $0.isAvailable }) else { return }
+                self.thumbnails[url] = image
             }
         }
     }
