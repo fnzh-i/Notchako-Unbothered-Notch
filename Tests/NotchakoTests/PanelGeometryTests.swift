@@ -84,30 +84,38 @@ import Testing
         let firstOpen = policy.request(.open)
         policy.cancel(.open)
         facts.hovering = false
-        #expect(policy.consume(.open, token: firstOpen, facts: facts) == nil)
+        let result0 = policy.consume(.open, token: firstOpen, facts: facts)
+        #expect(result0 == nil)
         facts.hovering = true
         let secondOpen = policy.request(.open)
-        #expect(policy.consume(.open, token: firstOpen, facts: facts) == nil)
-        #expect(policy.consume(.open, token: secondOpen, facts: facts) == true)
+        let result1 = policy.consume(.open, token: firstOpen, facts: facts)
+        #expect(result1 == nil)
+        let result2 = policy.consume(.open, token: secondOpen, facts: facts)
+        #expect(result2 == true)
         facts.expanded = true
         facts.hovering = false
         let firstClose = policy.request(.close)
         facts.hovering = true
-        #expect(policy.consume(.close, token: firstClose, facts: facts) == false)
+        let result3 = policy.consume(.close, token: firstClose, facts: facts)
+        #expect(result3 == false)
         facts.hovering = false
         for block: WritableKeyPath<HoverDelayPolicy.Facts, Bool> in [\.sticky, \.draggingOut] {
             let token = policy.request(.close)
             facts[keyPath: block] = true
-            #expect(policy.consume(.close, token: token, facts: facts) == false)
+            let result4 = policy.consume(.close, token: token, facts: facts)
+            #expect(result4 == false)
             facts[keyPath: block] = false
         }
         let blockedClose = policy.request(.close)
         facts.allowed = false
-        #expect(policy.consume(.close, token: blockedClose, facts: facts) == false)
+        let result5 = policy.consume(.close, token: blockedClose, facts: facts)
+        #expect(result5 == false)
         facts.allowed = true
         let lastClose = policy.request(.close)
-        #expect(policy.consume(.close, token: lastClose, facts: facts) == true)
-        #expect(policy.consume(.close, token: lastClose, facts: facts) == nil)
+        let result6 = policy.consume(.close, token: lastClose, facts: facts)
+        #expect(result6 == true)
+        let result7 = policy.consume(.close, token: lastClose, facts: facts)
+        #expect(result7 == nil)
     }
 }
 
@@ -174,17 +182,17 @@ private struct CompactWidgetFixture: View {
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let host = NSHostingView(rootView: CompactWidgetFixture(model: model))
-        host.sizingOptions = []
-        window.contentView = host
-        host.frame = CGRect(origin: .zero, size: boardSize)
-        host.layoutSubtreeIfNeeded()
+        let nativeHost = NSHostingView(rootView: CompactWidgetFixture(model: model))
+        nativeHost.sizingOptions = []
+        window.contentView = nativeHost
+        nativeHost.frame = CGRect(origin: .zero, size: boardSize)
+        nativeHost.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        host.layoutSubtreeIfNeeded()
+        nativeHost.layoutSubtreeIfNeeded()
         func scrollViews(_ view: NSView) -> [NSScrollView] {
             ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
         }
-        let scroll = try #require(scrollViews(host).first {
+        let scroll = try #require(scrollViews(nativeHost).first {
             ($0.documentView?.frame.width ?? 0) > $0.contentView.bounds.width + 1
         })
         let document = try #require(scroll.documentView)
