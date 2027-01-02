@@ -40,9 +40,9 @@ private final class PrivacyAudio: AudioLevelSource, @unchecked Sendable {
         let audio = PrivacyAudio()
         let name = "notchako.tests.capture.\(UUID().uuidString)"
         let store = UserDefaults(suiteName: name)!
+        store.set(false, forKey: "soundsEnabled")
+        store.set(false, forKey: "hapticsEnabled")
         let prefs = Preferences(store: store)
-        prefs.soundsEnabled = false
-        prefs.hapticsEnabled = false
         prefs.showNowPlaying = true
         prefs.visualizerMode = .live
         let shelf = ShelfStore(store: store, folder: FileManager.default.temporaryDirectory.appendingPathComponent(name))
