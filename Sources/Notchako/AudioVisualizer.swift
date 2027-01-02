@@ -28,6 +28,12 @@ enum SyntheticLevels {
     }
 }
 
+enum AudioBarsPresentationPolicy {
+    static func usesLiveView(snapshot: Bool, reduceMotion: Bool) -> Bool {
+        !snapshot && !reduceMotion
+    }
+}
+
 /// The bouncing bars. Drawn with 4 Core Animation layers on a display link,
 /// so each frame only moves 4 layers instead of re-laying out the notch.
 struct AudioBars: View {
@@ -35,6 +41,7 @@ struct AudioBars: View {
     let color: Color
     var barWidth: CGFloat = 3.5
     var height: CGFloat = 20
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let playing = (model.nowPlaying.info?.playing ?? false) && model.capturePresentationAllowed
@@ -43,10 +50,13 @@ struct AudioBars: View {
         #else
         let presentationPlaying = playing
         #endif
-        if model.isSnapshot {
-            // Image renders can't draw the layer-backed bars, so draw a still frame.
+        if !AudioBarsPresentationPolicy.usesLiveView(snapshot: model.isSnapshot, reduceMotion: reduceMotion) {
+            // Still images and Reduce Motion should not mount a display link
+            // or register an audio-capture consumer. Static bars are decorative.
             HStack(alignment: .center, spacing: barWidth * 0.75) {
-                ForEach([0.55, 0.9, 0.4, 0.75], id: \.self) { level in
+                let levels: [CGFloat] = model.isSnapshot ? [0.55, 0.9, 0.4, 0.75] : [0.25, 0.25, 0.25, 0.25]
+                ForEach(levels.indices, id: \.self) { index in
+                    let level = levels[index]
                     Capsule().fill(color).frame(width: barWidth, height: max(barWidth, height * level))
                 }
             }
@@ -81,6 +91,11 @@ private struct BarsLayerView: NSViewRepresentable {
         view.levels = levels
         view.setColor(color)
         view.playing = playing
+    }
+
+    static func dismantleNSView(_ view: BarsNSView, coordinator: ()) {
+        view.playing = false
+        view.levels = nil
     }
 }
 

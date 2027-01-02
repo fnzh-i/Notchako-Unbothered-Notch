@@ -134,6 +134,7 @@ private struct WidgetCard: View {
     let width: CGFloat
     let height: CGFloat
     let lifted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let editing = model.isEditing
@@ -141,6 +142,7 @@ private struct WidgetCard: View {
         content
             .frame(width: width, height: height)
             .allowsHitTesting(!editing)      // in edit mode the whole card is a drag handle
+            .accessibilityHidden(editing)
             .background(shape.fill(.white.opacity(fill)))
             .overlay(shape.strokeBorder(.white.opacity(editing ? 0.14 : 0), lineWidth: 1))
             .clipShape(shape)
@@ -158,9 +160,9 @@ private struct WidgetCard: View {
                 }
             }
             .modifier(Wiggle(active: editing && !lifted && !model.isSnapshot, seed: config.id))
-            .scaleEffect(lifted ? 1.05 : 1)
+            .scaleEffect(lifted && !reduceMotion ? 1.05 : 1)
             .shadow(color: .black.opacity(lifted ? 0.5 : 0), radius: 10, y: 4)
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: lifted)
+            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.7), value: lifted)
     }
 
     /// Clock and music float on the notch; the rest sit on soft cards.
@@ -186,9 +188,10 @@ private struct WidgetCard: View {
 private struct Wiggle: ViewModifier {
     let active: Bool
     let seed: UUID
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        if active {
+        if active && !reduceMotion {
             // Slightly different speeds so the cards don't move in lockstep.
             let speed = 0.13 + Double(seed.uuid.0 % 4) * 0.012
             content.phaseAnimator([false, true]) { view, phase in
@@ -215,6 +218,7 @@ private struct RemoveChip: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .help("Remove widget")
+        .accessibilityLabel("Remove widget")
     }
 }
 
@@ -232,6 +236,14 @@ private struct EmptyBoard: View {
         .frame(width: 200, height: height)
         .background(RoundedRectangle(cornerRadius: model.concentricRadius(), style: .continuous)
             .strokeBorder(.white.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
+    }
+}
+
+enum WidgetReorderTarget {
+    static func index<ID: Equatable>(id: ID, in ids: [ID], offset: Int) -> Int? {
+        guard let index = ids.firstIndex(of: id), offset == -1 || offset == 1 else { return nil }
+        let target = index + offset
+        return ids.indices.contains(target) ? target : nil
     }
 }
 
@@ -277,6 +289,9 @@ private struct WidgetMenu: View {
                 EmptyView()
             }
             Divider()
+            Button("Move Left") { move(offset: -1) }.disabled(moveTarget(-1) == nil)
+            Button("Move Right") { move(offset: 1) }.disabled(moveTarget(1) == nil)
+            Divider()
             Button("Remove Widget", role: .destructive) { model.editLayout { $0.remove(config.id) } }
         } label: {
             Image(systemName: "ellipsis")
@@ -285,6 +300,16 @@ private struct WidgetMenu: View {
                 .background(Circle().fill(Color(white: 0.3)))
         }
         .help("Widget options")
+        .accessibilityLabel("\(config.kind.title) widget options")
+    }
+
+    private func moveTarget(_ offset: Int) -> Int? {
+        WidgetReorderTarget.index(id: config.id, in: model.layouts.widgets.map(\.id), offset: offset)
+    }
+
+    private func move(offset: Int) {
+        guard model.isEditing, model.capturePresentationAllowed, let target = moveTarget(offset) else { return }
+        model.editLayout { $0.move(config.id, to: target) }
     }
 
     /// A two-way link between a menu control and this widget's saved options.
@@ -388,7 +413,7 @@ private struct EditBar: View {
 
             Spacer(minLength: 0)
 
-            Text("Drag to move")
+            Text("Drag or use menu")
                 .font(.system(size: 11, weight: .medium, design: .rounded))
                 .foregroundStyle(.white.opacity(0.4))
 
@@ -574,6 +599,7 @@ private struct CalendarWidget: View {
     let model: NotchModel
     let config: WidgetConfig
     private var feed: CalendarFeed { .shared }
+    @State private var visibilityID = UUID()
 
     var body: some View {
         TimelineView(.everyMinute) { ctx in
@@ -594,7 +620,16 @@ private struct CalendarWidget: View {
             .padding(12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .onAppear { if !model.isSnapshot { feed.refresh() } }
+        .onAppear {
+            if !model.isSnapshot && model.capturePresentationAllowed { feed.attach(visibilityID) }
+        }
+        .onDisappear {
+            if !model.isSnapshot { feed.detach(visibilityID) }
+        }
+        .onChange(of: model.capturePresentationAllowed) { _, allowed in
+            guard !model.isSnapshot else { return }
+            if allowed { feed.attach(visibilityID) } else { feed.detach(visibilityID) }
+        }
     }
 
     private func upcoming(_ now: Date) -> [CalendarFeed.Event] {
@@ -628,7 +663,10 @@ private struct CalendarWidget: View {
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(list) { e in
-                        Button { feed.open(e) } label: { row(e, now) }
+                        Button {
+                            guard model.capturePresentationAllowed, !model.isSnapshot else { return }
+                            feed.open(e)
+                        } label: { row(e, now) }
                             .buttonStyle(.plain)
                     }
                 }
@@ -655,6 +693,7 @@ private struct CalendarWidget: View {
 
     private var accessButton: some View {
         Button {
+            guard model.capturePresentationAllowed, !model.isSnapshot else { return }
             Sounds.play(.press)
             feed.access == .denied ? CalendarFeed.openPrivacySettings() : feed.requestAccess()
         } label: {
@@ -664,6 +703,23 @@ private struct CalendarWidget: View {
                 .background(Capsule().fill(.white.opacity(0.15)))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Set-based ownership tolerates duplicate SwiftUI mounts/unmounts and
+/// multiple Calendar cards. No observer exists after the last one leaves.
+struct CalendarVisibleOwners {
+    private(set) var ids: Set<UUID> = []
+    var isVisible: Bool { !ids.isEmpty }
+    mutating func attach(_ id: UUID) -> Bool {
+        let wasVisible = isVisible
+        ids.insert(id)
+        return !wasVisible
+    }
+    mutating func detach(_ id: UUID) -> Bool {
+        let wasVisible = isVisible
+        ids.remove(id)
+        return wasVisible && !isVisible
     }
 }
 
@@ -696,7 +752,9 @@ final class CalendarFeed {
     private(set) var access: Access = .unknown
     private(set) var events: [Event] = []
     @ObservationIgnored private lazy var store = EKEventStore()
-    @ObservationIgnored private var observing = false
+    @ObservationIgnored private var observer: NSObjectProtocol?
+    @ObservationIgnored private var owners = CalendarVisibleOwners()
+    @ObservationIgnored private var visibilityGeneration: UInt64 = 0
 
     private init() { access = Self.currentAccess() }
 
@@ -708,21 +766,43 @@ final class CalendarFeed {
         }
     }
 
+    func attach(_ id: UUID) {
+        if owners.attach(id) {
+            visibilityGeneration &+= 1
+            refresh()
+        }
+    }
+
+    func detach(_ id: UUID) {
+        if owners.detach(id) {
+            visibilityGeneration &+= 1
+            removeObserver()
+            events = []
+        }
+    }
+
+    private func removeObserver() {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        observer = nil
+    }
+
     func requestAccess() {
+        guard owners.isVisible else { return }
+        let generation = visibilityGeneration
         Task {
-            let ok = (try? await store.requestFullAccessToEvents()) ?? false
-            access = ok ? .granted : .denied
+            _ = try? await store.requestFullAccessToEvents()
+            guard owners.isVisible, visibilityGeneration == generation else { return }
             refresh()
         }
     }
 
     func refresh() {
+        guard owners.isVisible else { return }
         access = Self.currentAccess()
-        guard access == .granted else { events = []; return }
-        if !observing {
-            observing = true
-            NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { _ in
-                MainActor.assumeIsolated { CalendarFeed.shared.refresh() }
+        guard access == .granted else { removeObserver(); events = []; return }
+        if observer == nil {
+            observer = NotificationCenter.default.addObserver(forName: .EKEventStoreChanged, object: store, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refresh() }
             }
         }
         let cal = Calendar.current
@@ -740,6 +820,7 @@ final class CalendarFeed {
 
     /// Opens the Calendar app on that day.
     func open(_ e: Event) {
+        guard owners.isVisible, access == .granted else { return }
         Sounds.play(.press)
         let seconds = Int(e.start.timeIntervalSinceReferenceDate)
         if let url = URL(string: "ical://ekevent/\(e.id)?method=show&options=more"),
@@ -780,9 +861,13 @@ private struct NotesWidget: View {
             } else if config.noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 placeholder
             } else {
-                NoteCard(parts: NoteParts(config.noteText), size: config.size)
-                    .contentShape(Rectangle())
-                    .onTapGesture { startWriting() }
+                Button(action: startWriting) {
+                    NoteCard(parts: NoteParts(config.noteText), size: config.size)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Edit note")
+                .accessibilityValue(config.noteText)
             }
         }
         .padding(.horizontal, 12)
@@ -818,20 +903,26 @@ private struct NotesWidget: View {
             .scrollContentBackground(.hidden)
             .scrollIndicators(.never)
             .focused($focused)
+            .accessibilityLabel("Note text")
+            .onExitCommand { focused = false }
             .padding(.leading, -5)       // line up with the title
             .transition(.opacity)
     }
 
     private var placeholder: some View {
-        Text("Tap to write a note…\nFirst line is the title, add #tags")
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(.white.opacity(0.35))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .contentShape(Rectangle())
-            .onTapGesture { startWriting() }
+        Button(action: startWriting) {
+            Text("Write a note…\nFirst line is the title, add #tags")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.7))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Write a note")
     }
 
     private func startWriting() {
+        guard model.capturePresentationAllowed, !model.isSnapshot, !model.isEditing else { return }
         Sounds.play(.press)
         text = config.noteText
         withAnimation(.smooth(duration: 0.25)) { writing = true }
@@ -906,18 +997,39 @@ private struct GetNotakoLink: View {
 
 // MARK: - App shortcuts
 
+struct ShortcutGridPlan: Equatable {
+    let columns: Int
+    let visible: [String]
+    let overflow: [String]
+    let showAdd: Bool
+
+    init(width: CGFloat, apps: [String], editing: Bool) {
+        columns = width.isFinite ? max(1, Int(min(20, max(0, width - 16) / 44))) : 1
+        let capacity = columns * 2
+        // Reserve one cell for all remaining paths and adding more. No
+        // silent prefix truncation, including existing overfilled widgets.
+        if apps.count >= capacity {
+            visible = Array(apps.prefix(max(0, capacity - 1)))
+            overflow = Array(apps.dropFirst(visible.count))
+            showAdd = false
+        } else {
+            visible = apps
+            overflow = []
+            showAdd = !editing
+        }
+    }
+}
+
 private struct ShortcutsWidget: View {
     let model: NotchModel
     let config: WidgetConfig
     let width: CGFloat
 
-    private var columns: Int { max(Int((width - 16) / 44), 2) }
-    private var capacity: Int { columns * 2 }
-
     var body: some View {
-        let apps = Array(config.apps.prefix(capacity))
-        let showAdd = apps.count < capacity && !model.isEditing
-        let cells: [String?] = apps.map { Optional($0) } + (showAdd ? [nil] : [])
+        let plan = ShortcutGridPlan(width: width, apps: config.apps, editing: model.isEditing)
+        let columns = plan.columns
+        let iconSize = min(34, max(20, (width - 16) / CGFloat(columns)))
+        let cells: [String?] = plan.visible.map { Optional($0) } + (plan.showAdd || !plan.overflow.isEmpty ? [nil] : [])
         VStack(spacing: 6) {
             ForEach(0..<2, id: \.self) { row in
                 HStack(spacing: 0) {
@@ -926,9 +1038,11 @@ private struct ShortcutsWidget: View {
                         Group {
                             if i < cells.count {
                                 if let path = cells[i] {
-                                    AppIcon(path: path) { model.layouts.update(config.id) { $0.apps.removeAll { $0 == path } } }
+                                    AppIcon(model: model, path: path, size: iconSize) { model.layouts.update(config.id) { $0.apps.removeAll { $0 == path } } }
+                                } else if !plan.overflow.isEmpty {
+                                    MoreAppsMenu(model: model, config: config, paths: plan.overflow, size: iconSize)
                                 } else {
-                                    AddAppTile { AppPicker.choose(for: config.id, model: model) }
+                                    AddAppTile(size: iconSize) { AppPicker.choose(for: config.id, model: model) }
                                 }
                             } else {
                                 Color.clear
@@ -945,27 +1059,75 @@ private struct ShortcutsWidget: View {
     }
 }
 
+private struct MoreAppsMenu: View {
+    let model: NotchModel
+    let config: WidgetConfig
+    let paths: [String]
+    let size: CGFloat
+    @State private var launchFailed = false
+
+    var body: some View {
+        SnapMenu(model: model) {
+            ForEach(paths, id: \.self) { path in
+                Button(AppPicker.name(path)) {
+                    guard model.capturePresentationAllowed else { return }
+                    AppPicker.open(path) { launchFailed = !$0 }
+                }
+                .disabled(!FileManager.default.fileExists(atPath: path))
+            }
+            Divider()
+            Button("Add Apps…") { AppPicker.choose(for: config.id, model: model) }
+            Menu("Remove App") {
+                ForEach(paths, id: \.self) { path in
+                    Button(AppPicker.name(path)) {
+                        model.layouts.update(config.id) { $0.apps.removeAll { $0 == path } }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: min(18, size * 0.65), weight: .semibold))
+                .frame(width: size, height: size)
+                .background(RoundedRectangle(cornerRadius: 9).fill(.white.opacity(0.08)))
+        }
+        .accessibilityLabel("\(paths.count) more apps")
+        .help("Open remaining apps or manage shortcuts")
+        .alert("Couldn’t open app", isPresented: $launchFailed) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+}
+
 private struct AppIcon: View {
+    let model: NotchModel
     let path: String
+    let size: CGFloat
     let remove: () -> Void
     @State private var hovering = false
+    @State private var launchFailed = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
+            guard model.capturePresentationAllowed else { return }
             Sounds.play(.press)
-            NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: .init())
+            AppPicker.open(path) { launchFailed = !$0 }
         } label: {
             AppPicker.icon(path)
                 .resizable()
                 .interpolation(.high)
-                .frame(width: 34, height: 34)
-                .scaleEffect(hovering ? 1.14 : 1)
-                .offset(y: hovering ? -1 : 0)
+                .frame(width: size, height: size)
+                .scaleEffect(hovering && !reduceMotion ? 1.14 : 1)
+                .offset(y: hovering && !reduceMotion ? -1 : 0)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .animation(.spring(response: 0.25, dampingFraction: 0.55), value: hovering)
         .help(AppPicker.name(path))
+        .accessibilityLabel(AppPicker.name(path))
+        .alert("Couldn’t open app", isPresented: $launchFailed) {
+            Button("OK", role: .cancel) {}
+        }
         .contextMenu {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
             Button("Remove from Shortcuts", role: .destructive, action: remove)
@@ -974,6 +1136,7 @@ private struct AppIcon: View {
 }
 
 private struct AddAppTile: View {
+    let size: CGFloat
     let action: () -> Void
     @State private var hovering = false
 
@@ -981,7 +1144,7 @@ private struct AddAppTile: View {
         Button { Sounds.play(.press); action() } label: {
             Image(systemName: "plus")
                 .font(.system(size: 13, weight: .bold))
-                .frame(width: 32, height: 32)
+                .frame(width: size, height: size)
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(.white.opacity(hovering ? 0.18 : 0.08)))
                 .contentShape(Rectangle())
@@ -990,6 +1153,7 @@ private struct AddAppTile: View {
         .foregroundStyle(.white.opacity(0.7))
         .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .help("Add apps")
+        .accessibilityLabel("Add apps")
     }
 }
 
@@ -1010,8 +1174,18 @@ enum AppPicker {
         FileManager.default.displayName(atPath: path).replacingOccurrences(of: ".app", with: "")
     }
 
+    static func open(_ path: String, completion: @escaping @MainActor (Bool) -> Void) {
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: path) else { completion(false); return }
+        NSWorkspace.shared.openApplication(at: url, configuration: .init()) { app, error in
+            let succeeded = app != nil && error == nil
+            Task { @MainActor in completion(succeeded) }
+        }
+    }
+
     /// Lets you pick apps from /Applications to add to a shortcuts widget.
     static func choose(for id: UUID, model: NotchModel) {
+        guard model.capturePresentationAllowed else { return }
         let panel = NSOpenPanel()
         panel.title = "Add App Shortcuts"
         panel.prompt = "Add"
@@ -1024,6 +1198,7 @@ enum AppPicker {
             guard result == .OK else { return }
             let paths = panel.urls.map(\.path)
             MainActor.assumeIsolated {
+                guard model.capturePresentationAllowed else { return }
                 model.layouts.update(id) { w in
                     for p in paths where !w.apps.contains(p) { w.apps.append(p) }
                 }

@@ -239,25 +239,44 @@ private struct NotchWhoPeek: View {
 
 // MARK: - Top strip
 
+/// Fixed equal wings preserve the physical notch centre on every display.
+/// Below the normal wing budget, keep all 28pt controls and use the battery
+/// glyph (with its real percentage/status accessible), not clipped text.
+struct TopStripMetrics: Equatable {
+    let compact: Bool
+    let padding: CGFloat
+    let spacing: CGFloat
+    let wingWidth: CGFloat
+    init(bodyWidth: CGFloat, notchWidth: CGFloat) {
+        compact = (bodyWidth - notchWidth - 32) / 2 < 142
+        padding = compact ? 10 : 16
+        spacing = compact ? 2 : 4
+        wingWidth = max(0, (bodyWidth - notchWidth - 2 * padding) / 2)
+    }
+    var leadingControlsWidth: CGFloat { 3 * 28 + 2 * spacing }
+    var compactTrailingControlsWidth: CGFloat { 2 * 28 + 24 + 2 * spacing }
+}
+
 /// Controls either side of the camera cutout. The button for the page you're
 /// on shows a filled icon; the rest are outlines.
-private struct TopStrip: View {
+struct TopStrip: View {
     let model: NotchModel
     let mirrorSpace: Namespace.ID
 
     var body: some View {
         let page = model.page
+        let metrics = TopStripMetrics(bodyWidth: model.size.width, notchWidth: model.notchSize.width)
         HStack(spacing: 0) {
-            HStack(spacing: 4) {
+            HStack(spacing: metrics.spacing) {
                 NotchButton(symbol: "house", active: page == .home, help: "Home") { model.show(.home) }
                 ShelfButton(model: model)
                 CustomizeButton(model: model)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: metrics.wingWidth, alignment: .leading)
 
             Color.clear.frame(width: model.notchSize.width)   // the hardware notch
 
-            HStack(spacing: 4) {
+            HStack(spacing: metrics.spacing) {
                 if model.prefs.showCameraButton && model.prefs.mirrorStyle == .tiny {
                     // Where the camera button lives. The outlined button itself is the
                     // floating blob, so it can travel down to the tile.
@@ -285,14 +304,21 @@ private struct TopStrip: View {
                     page == .settings ? model.closeSettings() : model.openSettings()
                 }
                 if let b = model.battery {
-                    BatteryBadge(info: b, prefs: model.prefs,
-                                 visible: !model.displaySleeping && !model.isSnapshot,
-                                 rollOnMount: !model.isSnapshot).padding(.leading, 6)
+                    if metrics.compact {
+                        DynamicBatteryView(info: b, prefs: model.prefs,
+                                           visible: !model.displaySleeping && !model.isSnapshot, compact: true)
+                            .frame(width: 24, height: 28)
+                            .help("\(b.reportedPercent.map { "\($0)% · " } ?? "")\(b.status(playful: false))")
+                    } else {
+                        BatteryBadge(info: b, prefs: model.prefs,
+                                     visible: !model.displaySleeping && !model.isSnapshot,
+                                     rollOnMount: !model.isSnapshot).padding(.leading, 6)
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(width: metrics.wingWidth, alignment: .trailing)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, metrics.padding)
         .foregroundStyle(.white)
     }
 }
@@ -338,6 +364,7 @@ private struct MirrorBlob: View {
     let tileSize: CGFloat
     @State private var hovering = false
     @State private var pulse = 0
+    @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -397,9 +424,22 @@ private struct MirrorBlob: View {
             }
         }
         .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
-        .onTapGesture {
-            // Open it by tapping; turn it off with the off button in the top strip.
-            if !open && model.canOpenMirror { toggle() } else if open && camera.status == .denied { CameraController.openPrivacySettings() }
+        .overlay {
+            // Native keyboard/AX action only on the closed mirror or the
+            // explicit denied-permission affordance; a preview is not a button.
+            if !open || camera.status == .denied {
+                Button {
+                    if !open && model.canOpenMirror { toggle() }
+                    else if open && camera.status == .denied { CameraController.openPrivacySettings() }
+                } label: {
+                    Color.clear.contentShape(shape)
+                        .overlay { if focused { shape.strokeBorder(.white, lineWidth: 1.5) } }
+                }
+                .buttonStyle(.plain)
+                .focused($focused)
+                .accessibilityLabel(open ? "Open Camera Privacy Settings" : "Open Mirror")
+                .disabled(!open && !model.canOpenMirror)
+            }
         }
         .animation(.spring(response: 0.45, dampingFraction: 0.75), value: model.prefs.mirrorShape)
         .animation(.easeOut(duration: 0.15), value: hovering)
@@ -480,7 +520,7 @@ extension NotchButton where Icon == AnyView {
 
     /// Top-strip button: outlined icon, or filled while it's the active one.
     init(symbol: String, active: Bool, help: String, action: @escaping () -> Void) {
-        self.init(help: help, plain: true, action: action) {
+        self.init(help: help, plain: true, selected: active, action: action) {
             AnyView(Image(systemName: active ? symbol + ".fill" : symbol)
                 .contentTransition(.symbolEffect(.replace)))
         }
@@ -532,9 +572,11 @@ struct NotchButton<Icon: View>: View {
     let help: String
     /// Plain = icon only, with a highlight on hover (used in the top strip).
     var plain = false
+    var selected = false
     let action: () -> Void
     @ViewBuilder let icon: Icon
     @State private var hovering = false
+    @FocusState private var focused: Bool
 
     var body: some View {
         Button(action: { Sounds.play(.press); action() }) {
@@ -542,9 +584,13 @@ struct NotchButton<Icon: View>: View {
                 .font(.system(size: plain ? 14 : 12, weight: plain ? .semibold : .bold))
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(.white.opacity(hovering ? 0.2 : (plain ? 0 : 0.1))))
+                .overlay { if focused { Circle().strokeBorder(.white, lineWidth: 1.5) } }
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .focused($focused)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .foregroundStyle(.white.opacity(0.9))
         .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
         .animation(.easeOut(duration: 0.12), value: hovering)

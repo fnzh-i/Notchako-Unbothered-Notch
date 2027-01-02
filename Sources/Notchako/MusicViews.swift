@@ -8,6 +8,36 @@ extension NotchModel {
     }
 }
 
+/// A seek gesture/keyboard action belongs to the exact track rendered when
+/// it began. Never retarget a late scrub to a replacement song/source.
+struct MusicSeekIntent: Equatable {
+    let track: NowPlayingInfo
+
+    func matches(_ current: NowPlayingInfo?) -> Bool {
+        guard let current else { return false }
+        return current.sameTrack(as: track) && current.sourceTrackID == track.sourceTrackID
+    }
+
+    func target(fraction: Double, current: NowPlayingInfo?) -> Double? {
+        guard let current, matches(current),
+              let expectedDuration = track.playableDuration,
+              current.playableDuration == expectedDuration,
+              fraction.isFinite else { return nil }
+        return NowPlayingTiming.fraction(fraction) * expectedDuration
+    }
+
+    @MainActor func sendIfCurrent(fraction: Double, player: NowPlayingController) {
+        guard let seconds = target(fraction: fraction, current: player.info) else { return }
+        player.seek(to: seconds)
+    }
+
+    func adjustedFraction(elapsed: Double, step: Double) -> Double? {
+        let next = elapsed + step
+        guard let duration = track.playableDuration, elapsed.isFinite, step.isFinite, next.isFinite else { return nil }
+        return NowPlayingTiming.fraction(next / duration)
+    }
+}
+
 // MARK: - Expanded player
 
 struct MusicPlayerView: View {
@@ -18,11 +48,15 @@ struct MusicPlayerView: View {
         let player = model.nowPlaying
         if let info = player.info {
             let accent = model.musicAccent
-            HStack(spacing: 14) {
-                Artwork(image: player.artwork, appIcon: model.prefs.showSourceIcon ? player.appIcon : nil,
-                        size: artSize, playing: info.playing)
-
-                VStack(alignment: .leading, spacing: 7) {
+            GeometryReader { geometry in
+                HStack(spacing: 14) {
+                    // Keep the controls rather than compress them out of the
+                    // card when a saved widget is narrow. Artwork is optional.
+                    if geometry.size.width >= artSize + 14 + 150 {
+                        Artwork(image: player.artwork, appIcon: model.prefs.showSourceIcon ? player.appIcon : nil,
+                                size: artSize, playing: info.playing)
+                    }
+                    VStack(alignment: .leading, spacing: 7) {
                     HStack(alignment: .center, spacing: 8) {
                         VStack(alignment: .leading, spacing: 1) {
                             FluidTextTransition(info.title)
@@ -38,11 +72,18 @@ struct MusicPlayerView: View {
                     }
 
                     if let duration = info.playableDuration {
-                        ProgressRow(info: info, duration: duration, accent: accent, isSnapshot: model.isSnapshot) { player.seek(to: $0) }
+                        ProgressRow(info: info, duration: duration, accent: accent, isSnapshot: model.isSnapshot,
+                                    enabled: model.capturePresentationAllowed) { intent, fraction in
+                            guard model.capturePresentationAllowed else { return }
+                            // Both reads and send are synchronous on MainActor.
+                            intent.sendIfCurrent(fraction: fraction, player: player)
+                        }
                     }
 
                     Controls(model: model, info: info, accent: accent)
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -59,6 +100,7 @@ private struct Artwork: View {
     let appIcon: NSImage?
     let size: CGFloat
     let playing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -76,8 +118,8 @@ private struct Artwork: View {
             .frame(width: size, height: size)
             .clipShape(RoundedRectangle(cornerRadius: size * 0.2, style: .continuous))
             // Paused: the art relaxes slightly, like Apple Music.
-            .scaleEffect(playing ? 1 : 0.92)
-            .animation(.spring(response: 0.45, dampingFraction: 0.7), value: playing)
+            .scaleEffect(playing || reduceMotion ? 1 : 0.92)
+            .animation(reduceMotion ? nil : .spring(response: 0.45, dampingFraction: 0.7), value: playing)
 
             if let appIcon {
                 Image(nsImage: appIcon)
@@ -95,39 +137,85 @@ private struct ProgressRow: View {
     let duration: Double
     let accent: Color
     let isSnapshot: Bool
-    let seek: (Double) -> Void
-    @State private var dragFraction: Double?
+    let enabled: Bool
+    let seek: (MusicSeekIntent, Double) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @FocusState private var focused: Bool
+
+    private struct Scrub {
+        let intent: MusicSeekIntent
+        var fraction: Double
+    }
+    @State private var scrub: Scrub?
 
     var body: some View {
         // Ticks twice a second only while the player is on screen.
         TimelineView(.periodic(from: .now, by: 0.5)) { context in
             let elapsed = info.elapsed(at: context.date) ?? 0
-            let fraction = dragFraction ?? NowPlayingTiming.fraction(elapsed / duration)
+            let visibleScrub = scrub.flatMap { $0.intent.target(fraction: $0.fraction, current: info) == nil ? nil : $0.fraction }
+            let fraction = visibleScrub ?? NowPlayingTiming.fraction(elapsed / duration)
             HStack(spacing: 8) {
                 WidgetDigits(text: Self.time(fraction * duration), isSnapshot: isSnapshot)
                 GeometryReader { g in
-                    let thickness: CGFloat = dragFraction == nil ? 4 : 7
+                    let thickness: CGFloat = visibleScrub == nil || reduceMotion ? 4 : 7
                     ZStack(alignment: .leading) {
                         Capsule().fill(.white.opacity(0.15))
-                        Capsule().fill(accent).frame(width: max(g.size.width * fraction, thickness))
+                        Capsule().fill(accent).frame(width: min(g.size.width, max(g.size.width * fraction, thickness)))
                     }
                     .frame(height: thickness)
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .gesture(DragGesture(minimumDistance: 0)
-                        .onChanged { dragFraction = g.size.width > 0 ? NowPlayingTiming.fraction(Double($0.location.x / g.size.width)) : nil }
+                        .onChanged {
+                            guard enabled, !isSnapshot, g.size.width > 0 else { return }
+                            let f = NowPlayingTiming.fraction(Double($0.location.x / g.size.width))
+                            if scrub == nil { scrub = Scrub(intent: MusicSeekIntent(track: info), fraction: f) }
+                            else { scrub?.fraction = f }
+                        }
                         .onEnded { _ in
-                            if let f = dragFraction { seek(f * duration) }
-                            dragFraction = nil
+                            defer { scrub = nil }
+                            if enabled, !isSnapshot, let scrub { seek(scrub.intent, scrub.fraction) }
                         })
-                    .animation(.spring(response: 0.25, dampingFraction: 0.65), value: dragFraction == nil)
+                    .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.65), value: visibleScrub == nil)
                 }
-                .frame(height: 12)
+                .frame(height: 18)
+                .focusable(enabled && !isSnapshot)
+                .focused($focused)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 5).strokeBorder(.white.opacity(focused ? 0.8 : 0), lineWidth: 1)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .left, .down: adjust(elapsed: elapsed, step: -5)
+                    case .right, .up: adjust(elapsed: elapsed, step: 5)
+                    @unknown default: break
+                    }
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Playback position")
+                .accessibilityValue("\(Self.time(fraction * duration)) of \(Self.time(duration))")
+                .accessibilityHint("Adjust by five seconds")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: adjust(elapsed: elapsed, step: 5)
+                    case .decrement: adjust(elapsed: elapsed, step: -5)
+                    @unknown default: break
+                    }
+                }
+                .disabled(!enabled || isSnapshot)
                 WidgetDigits(text: "-" + Self.time(duration - fraction * duration), isSnapshot: isSnapshot)
             }
             .font(.system(size: 10, weight: .semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.55))
+            .foregroundStyle(.white.opacity(0.75))
         }
+        .onDisappear { scrub = nil }
+    }
+
+    private func adjust(elapsed: Double, step: Double) {
+        guard enabled, !isSnapshot else { return }
+        let intent = MusicSeekIntent(track: info)
+        if let fraction = intent.adjustedFraction(elapsed: elapsed, step: step) { seek(intent, fraction) }
     }
 
     static func time(_ seconds: Double) -> String {
@@ -141,24 +229,44 @@ private struct Controls: View {
     let accent: Color
 
     var body: some View {
+        GeometryReader { geometry in
+            let width = max(150, min(230, geometry.size.width))
+            if model.isSnapshot {
+                row.frame(width: width).frame(maxWidth: .infinity)
+            } else {
+                // One stable native control subtree; scroll only when its
+                // real minimum width exceeds the available card.
+                ScrollView(.horizontal) {
+                    row.frame(width: width)
+                        .frame(minWidth: geometry.size.width, alignment: .center)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(geometry.size.width < 150 ? .visible : .hidden)
+                .accessibilityLabel("Playback controls")
+            }
+        }
+        .frame(height: 28)
+        .disabled(!model.capturePresentationAllowed && !model.isSnapshot)
+    }
+
+    private var row: some View {
         let player = model.nowPlaying
-        HStack(spacing: 0) {
+        return HStack(spacing: 0) {
             ControlButton(symbol: "shuffle", size: 12, tint: info.shuffleOn ? accent : .white.opacity(0.7),
-                          enabled: info.canShuffle, help: "Shuffle") { player.toggleShuffle() }
+                          enabled: info.canShuffle, help: "Shuffle") { if MusicSeekIntent(track: info).matches(player.info), model.capturePresentationAllowed { player.toggleShuffle() } }
             Spacer(minLength: 0)
-            ControlButton(symbol: "backward.fill", size: 15, help: "Previous") { player.previousTrack() }
+            ControlButton(symbol: "backward.fill", size: 15, help: "Previous") { if MusicSeekIntent(track: info).matches(player.info), model.capturePresentationAllowed { player.previousTrack() } }
             Spacer(minLength: 0)
             ControlButton(symbol: info.playing ? "pause.fill" : "play.fill", size: 21,
-                          help: info.playing ? "Pause" : "Play") { player.togglePlayPause() }
+                          help: info.playing ? "Pause" : "Play") { if MusicSeekIntent(track: info).matches(player.info), model.capturePresentationAllowed { player.togglePlayPause() } }
             Spacer(minLength: 0)
-            ControlButton(symbol: "forward.fill", size: 15, help: "Next") { player.nextTrack() }
+            ControlButton(symbol: "forward.fill", size: 15, help: "Next") { if MusicSeekIntent(track: info).matches(player.info), model.capturePresentationAllowed { player.nextTrack() } }
             Spacer(minLength: 0)
             ControlButton(symbol: info.repeatMode == 2 ? "repeat.1" : "repeat", size: 12,
                           tint: (info.repeatMode ?? 1) != 1 ? accent : .white.opacity(0.7),
-                          enabled: info.canRepeat, help: "Repeat") { player.cycleRepeat() }
+                          enabled: info.canRepeat, help: "Repeat") { if MusicSeekIntent(track: info).matches(player.info), model.capturePresentationAllowed { player.cycleRepeat() } }
         }
         .frame(maxWidth: 230)
-        .frame(maxWidth: .infinity)
     }
 }
 
@@ -171,11 +279,12 @@ private struct ControlButton: View {
     let action: () -> Void
     @State private var hovering = false
     @State private var bounce = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button {
             Sounds.play(.press)
-            bounce += 1
+            if !reduceMotion { bounce += 1 }
             action()
         } label: {
             Image(systemName: symbol)
@@ -191,8 +300,9 @@ private struct ControlButton: View {
         .opacity(enabled ? 1 : 0.3)
         .disabled(!enabled)
         .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovering)
         .help(help)
+        .accessibilityLabel(help)
     }
 }
 
