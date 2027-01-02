@@ -114,6 +114,81 @@ import Testing
         #expect(try Data(contentsOf: url) == Data([9]))
     }
 
+    @Test func replacementBetweenPrecheckAndQuarantineNeverReachesTrash() throws {
+        let f = try Fixture(); var io = f.io
+        var originalURL: URL?, trashCalls = 0
+        let originalMoved = f.root.appendingPathComponent("generated-preserved.bin")
+        io.bookmark = { _ in Data([7]) }
+        io.resolve = { _ in originalURL.map { ($0, false) } }
+        io.trash = { _ in trashCalls += 1; throw CocoaError(.fileWriteNoPermission) }
+        io.beforeQuarantineMove = { url in
+            try! FileManager.default.moveItem(at: url, to: originalMoved)
+            try! Data("unrelated replacement".utf8).write(to: url, options: .withoutOverwriting)
+        }
+        let s = f.shelf(io), url = try #require(s.addData(Data([42]), name: "race.bin"))
+        originalURL = url
+        s.remove(try #require(s.items.first))
+        #expect(trashCalls == 0 && s.items.count == 1 && s.lastError != nil)
+        #expect(try Data(contentsOf: originalMoved) == Data([42]))
+        #expect(try Data(contentsOf: url) == Data("unrelated replacement".utf8))
+        #expect(s.access(try #require(s.items.first)) == nil)
+        #expect(s.items.first?.isAvailable == false && s.items.first?.isGenerated == true)
+    }
+
+    @Test func trashFailureWithOccupiedRestorePathPreservesQuarantineAcrossRestart() throws {
+        let f = try Fixture(); var io = f.io
+        var original: URL?
+        io.trash = { _ in
+            try Data("other user's file".utf8).write(to: #require(original), options: .withoutOverwriting)
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        let s = f.shelf(io), url = try #require(s.addData(Data([99]), name: "restore-race.bin"))
+        original = url
+        let id = try #require(s.items.first?.id)
+        s.remove(try #require(s.items.first))
+        let recovered = try #require(s.items.first)
+        #expect(recovered.id == id && !recovered.isGenerated && recovered.url != url && s.lastError != nil)
+        #expect(try Data(contentsOf: recovered.url) == Data([99]))
+        #expect(try Data(contentsOf: url) == Data("other user's file".utf8))
+        let reopened = f.shelf()
+        #expect(reopened.items.first?.url == recovered.url && reopened.items.first?.id == id)
+        #expect(try Data(contentsOf: recovered.url) == Data([99]))
+    }
+
+    @Test func interruptedRemovalJournalRestoresWithoutTrash() throws {
+        struct Persisted: Encodable { let version: Int; let items: [ShelfItem] }
+        let f = try Fixture(); var io = f.io; var calls = 0
+        io.trash = { _ in calls += 1; throw CocoaError(.fileWriteNoPermission) }
+        let original = f.shelf(io), url = try #require(original.addData(Data([17]), name: "interrupt.bin"))
+        var item = try #require(original.items.first)
+        let stage = f.folder.appendingPathComponent(".notchako-recovery-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        item.pendingRemoval = ShelfPendingRemoval(stage: stage, stageIdentity: try #require(ShelfFileIdentity.read(stage)))
+        f.defaults.set(try JSONEncoder().encode(Persisted(version: 1, items: [item])), forKey: ShelfStore.stateKey)
+        try FileManager.default.moveItem(at: url, to: stage.appendingPathComponent(url.lastPathComponent))
+        let reopened = f.shelf(io)
+        #expect(calls == 0 && reopened.items.first?.pendingRemoval == nil && reopened.items.first?.id == item.id)
+        #expect(try Data(contentsOf: url) == Data([17]))
+        #expect(!FileManager.default.fileExists(atPath: stage.path))
+    }
+
+    @Test func actionRevalidatesBookmarkAndIdentityBeforeNativeHandoff() throws {
+        let f = try Fixture(), file = try f.file("reference.txt")
+        let moved = f.root.appendingPathComponent("actual-original.txt")
+        var resolvedURL = file, io = f.io
+        io.bookmark = { _ in Data([8]) }
+        io.resolve = { _ in (resolvedURL, false) }
+        let s = f.shelf(io); s.add([file]); let item = try #require(s.items.first)
+        try FileManager.default.moveItem(at: file, to: moved)
+        try Data("replacement".utf8).write(to: file, options: .withoutOverwriting)
+        #expect(s.access(item) == nil)
+        #expect(s.items.first?.isAvailable == false)
+        resolvedURL = moved
+        #expect(s.access(item)?.url == moved)
+        #expect(s.items.first?.id == item.id && s.items.first?.isAvailable == true)
+        #expect(try Data(contentsOf: file) == Data("replacement".utf8))
+    }
+
     @Test func scopesBalancedAcrossMissingRetryRemovalAndConsumerLifetime() throws {
         let f = try Fixture(), url = try f.file("scope.txt")
         var starts = 0, stops = 0, readable = true

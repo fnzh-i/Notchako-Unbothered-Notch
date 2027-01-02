@@ -124,35 +124,77 @@ struct AirDropStaging {
         try data.write(to: manifestURL, options: .atomic)
     }
 
-    /// Remove only after confirming the manifest and exact contents. Unknown
-    /// entries, legacy files, malformed manifests and symlinks stay untouched.
+    /// Isolate the whole send directory and verify identities again after the
+    /// exclusive rename. An unexpected replacement is preserved, not unlinked.
+    /// The private cleanup name is deliberately excluded from janitor scans.
     @discardableResult
-    func clean() -> Bool {
+    func clean(beforeIsolation: (() throws -> Void)? = nil) -> Bool {
         do {
             let fm = FileManager.default
             guard try Self.isRealDirectory(folder) else { return false }
             let markerURL = folder.appendingPathComponent(Self.marker)
             guard try Self.isRealFile(markerURL),
+                  let markerIdentity = ShelfFileIdentity.read(markerURL),
                   let markerSize = try markerURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                   markerSize <= 65_536 else { return false }
-            let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: markerURL))
+            let markerBytes = try Data(contentsOf: markerURL)
+            let manifest = try JSONDecoder().decode(Manifest.self, from: markerBytes)
             let names = Set(manifest.files.map(\.name))
             guard manifest.id == id, ShelfFileIdentity.read(folder) == manifest.directoryIdentity,
                   names.count == manifest.files.count, names.allSatisfy(Self.isValidFileName),
-                  manifest.files.allSatisfy({ $0.identity.matches(folder.appendingPathComponent($0.name), in: folder) })
-            else { return false }
-            let contents = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-            guard Set(contents.map(\.lastPathComponent)) == names.union([Self.marker]),
-                  try contents.allSatisfy({ try Self.isRealFile($0) }) else { return false }
-            // Never recursively delete a staging directory. Unlink only the
-            // verified files, then remove the empty directory.
-            for file in manifest.files {
-                let url = folder.appendingPathComponent(file.name)
-                guard file.identity.matches(url, in: folder), unlink(url.path) == 0 else { return false }
+                  manifest.files.allSatisfy({ $0.identity.matches(folder.appendingPathComponent($0.name), in: folder) }),
+                  try Self.exactFiles(folder, names: names.union([Self.marker])) else { return false }
+            try beforeIsolation?()
+            let isolated = folder.deletingLastPathComponent().appendingPathComponent(".cleanup-v1-\(UUID().uuidString)", isDirectory: true)
+            guard renamex_np(folder.path, isolated.path, UInt32(RENAME_EXCL)) == 0 else { return false }
+            // Even if the directory was swapped immediately before rename, never
+            // destroy it. Restore exclusively or retain the isolated recovery.
+            let movedDirectory = ShelfFileIdentity.read(isolated)
+            defer {
+                if movedDirectory.map({ Self.sameObject($0, at: isolated) }) ?? true {
+                    _ = renamex_np(isolated.path, folder.path, UInt32(RENAME_EXCL))
+                }
             }
-            guard try Self.isRealFile(markerURL), unlink(markerURL.path) == 0 else { return false }
-            return rmdir(folder.path) == 0
+            guard Self.sameObject(manifest.directoryIdentity, at: isolated),
+                  try Self.exactFiles(isolated, names: names.union([Self.marker])),
+                  Self.sameObject(markerIdentity, at: isolated.appendingPathComponent(Self.marker)),
+                  try Data(contentsOf: isolated.appendingPathComponent(Self.marker)) == markerBytes,
+                  manifest.files.allSatisfy({ Self.sameObject($0.identity, at: isolated.appendingPathComponent($0.name)) }) else { return false }
+            let quarantine = isolated.appendingPathComponent(".verified-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: quarantine, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            guard let quarantineIdentity = ShelfFileIdentity.read(quarantine) else { return false }
+            defer { if Self.sameObject(quarantineIdentity, at: quarantine) { _ = rmdir(quarantine.path) } }
+            // Each entry is independently isolated before unlink, closing the
+            // check/rename window on the original pathname. No recursive delete.
+            for (name, expected) in manifest.files.map({ ($0.name, $0.identity) }) + [(Self.marker, markerIdentity)] {
+                let source = isolated.appendingPathComponent(name)
+                let target = quarantine.appendingPathComponent(UUID().uuidString)
+                guard Self.sameObject(manifest.directoryIdentity, at: isolated), Self.sameObject(quarantineIdentity, at: quarantine),
+                      Self.sameObject(expected, at: source),
+                      renamex_np(source.path, target.path, UInt32(RENAME_EXCL)) == 0 else { return false }
+                guard Self.sameObject(expected, at: target), try Self.isRealFile(target) else {
+                    _ = renamex_np(target.path, source.path, UInt32(RENAME_EXCL)); return false
+                }
+                guard unlink(target.path) == 0 else {
+                    _ = renamex_np(target.path, source.path, UInt32(RENAME_EXCL)); return false
+                }
+            }
+            guard Self.sameObject(quarantineIdentity, at: quarantine), rmdir(quarantine.path) == 0,
+                  Self.sameObject(manifest.directoryIdentity, at: isolated) else { return false }
+            return rmdir(isolated.path) == 0
         } catch { return false }
+    }
+
+    private static func sameObject(_ expected: ShelfFileIdentity, at url: URL) -> Bool {
+        guard let actual = ShelfFileIdentity.read(url) else { return false }
+        return actual.device == expected.device && actual.inode == expected.inode &&
+            actual.birthSeconds == expected.birthSeconds && actual.birthNanos == expected.birthNanos
+    }
+
+    private static func exactFiles(_ directory: URL, names: Set<String>) throws -> Bool {
+        let contents = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard Set(contents.map(\.lastPathComponent)) == names else { return false }
+        return try contents.allSatisfy { try isRealFile($0) }
     }
 
     static func janitor(root: URL, excluding active: Set<URL>, now: Date = .now) {

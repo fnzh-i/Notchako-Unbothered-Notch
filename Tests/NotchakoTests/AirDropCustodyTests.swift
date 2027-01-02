@@ -144,6 +144,23 @@ private final class FakeAirDropService: AirDropSharingService {
         #expect(try Data(contentsOf: first) == Data([8]))
     }
 
+    @Test func replacementDuringIsolationIsPreserved() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stage = try AirDropStaging.make(in: root)
+        let payload = stage.folder.appendingPathComponent("copy.txt")
+        let original = root.appendingPathComponent("original.txt")
+        let saved = root.appendingPathComponent("saved-copy.txt")
+        try Data([1]).write(to: payload); try Data([7, 8, 9]).write(to: original)
+        try stage.record(generated: [payload])
+        #expect(!stage.clean(beforeIsolation: {
+            try FileManager.default.moveItem(at: payload, to: saved)
+            try FileManager.default.moveItem(at: original, to: payload)
+        }))
+        #expect(try Data(contentsOf: payload) == Data([7, 8, 9]))
+        #expect(try Data(contentsOf: saved) == Data([1]))
+    }
+
     @Test func directDropStagesGeneratedItemsButHandsOriginalURLToService() async throws {
         let root = try scratch()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -25,6 +25,13 @@ struct ShelfFileIdentity: Codable, Equatable {
                     parentPath: url.deletingLastPathComponent().resolvingSymlinksInPath().path)
     }
 
+    static func readReference(_ url: URL) -> Self? { read(url.resolvingSymlinksInPath()) }
+
+    func sameObject(as other: ShelfFileIdentity?) -> Bool {
+        guard let other else { return false }
+        return device == other.device && inode == other.inode && birthSeconds == other.birthSeconds && birthNanos == other.birthNanos
+    }
+
     func matches(_ url: URL, in folder: URL) -> Bool {
         url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path
             && parentPath == folder.resolvingSymlinksInPath().path
@@ -32,19 +39,26 @@ struct ShelfFileIdentity: Codable, Equatable {
     }
 }
 
+struct ShelfPendingRemoval: Codable, Equatable {
+    let stage: URL
+    let stageIdentity: ShelfFileIdentity
+}
+
 struct ShelfItem: Identifiable, Equatable, Codable {
     let id: UUID
     var url: URL
     var bookmark: Data?
     var generatedIdentity: ShelfFileIdentity?
+    var referenceIdentity: ShelfFileIdentity? = nil
+    var pendingRemoval: ShelfPendingRemoval? = nil
     var isAvailable: Bool
     var isGenerated: Bool { generatedIdentity != nil }
     var name: String { url.lastPathComponent }
 
     init(url: URL, bookmark: Data? = nil, id: UUID = UUID(), generatedIdentity: ShelfFileIdentity? = nil,
-         isAvailable: Bool = true) {
+         isAvailable: Bool = true, referenceIdentity: ShelfFileIdentity? = nil) {
         self.id = id; self.url = url; self.bookmark = bookmark
-        self.generatedIdentity = generatedIdentity; self.isAvailable = isAvailable
+        self.generatedIdentity = generatedIdentity; self.referenceIdentity = referenceIdentity; self.isAvailable = isAvailable
     }
 
     #if APPSTORE
@@ -91,6 +105,7 @@ struct ShelfIO {
     var bookmark: (URL) -> Data?
     var trash: (URL) throws -> Void
     var thumbnail: ((URL, @escaping (NSImage?) -> Void) -> Void)?
+    var beforeQuarantineMove: ((URL) -> Void)? = nil
 
     static var live: ShelfIO {
         ShelfIO(securityScoped: ShelfItem.createOptions.contains(.withSecurityScope),
@@ -195,7 +210,8 @@ private struct ShelfState: Codable {
                 } else { lastError = "Could not keep a temporary file; its original was not changed." }
             }
             guard !items.contains(where: { $0.url == url }) else { continue }
-            let item = ShelfItem(url: url, bookmark: io.bookmark(held.url), generatedIdentity: identity)
+            let item = ShelfItem(url: url, bookmark: io.bookmark(held.url), generatedIdentity: identity,
+                                 referenceIdentity: ShelfFileIdentity.readReference(url))
             items.append(item); leases[item.id] = held
             makeThumbnail(item)
         }
@@ -217,18 +233,113 @@ private struct ShelfState: Codable {
 
     private func removeRecord(_ id: UUID) {
         guard writable, let item = items.first(where: { $0.id == id }) else { return }
+        guard item.pendingRemoval == nil else {
+            lastError = "A previous removal still needs recovery. The file was kept."; return
+        }
         if let identity = item.generatedIdentity, identity.matches(item.url, in: folder) {
             guard leases[id]?.hasActiveOperation != true,
                   !(operationBases[id]?.contains { $0.value?.hasActiveOperation == true } ?? false) else {
                 lastError = "This shelf copy is in use. Try removing it after the transfer finishes."; return
             }
-            do { try io.trash(item.url) }
-            catch { lastError = "Could not move a shelf copy to Trash. It was kept."; return }
+            guard quarantineAndTrash(item, identity: identity) else { return }
         }
         items.removeAll { $0.id == id }
         thumbnails[item.url] = nil
         leases[item.id] = nil
         operationBases[item.id] = nil
+    }
+
+    /// A pathname precheck alone is insufficient: another process can replace
+    /// the file before Trash opens that path. Move it exclusively into a new
+    /// private directory, then verify the moved inode before asking Trash.
+    private func quarantineAndTrash(_ item: ShelfItem, identity: ShelfFileIdentity) -> Bool {
+        let stage = folder.appendingPathComponent(".notchako-recovery-\(UUID().uuidString)", isDirectory: true)
+        guard mkdir(stage.path, 0o700) == 0, let stageIdentity = ShelfFileIdentity.read(stage),
+              let index = items.firstIndex(where: { $0.id == item.id }) else {
+            lastError = "Could not prepare a private recovery folder. The shelf copy was kept."; return false
+        }
+        let pending = ShelfPendingRemoval(stage: stage, stageIdentity: stageIdentity)
+        let payload = stage.appendingPathComponent(item.url.lastPathComponent)
+        items[index].pendingRemoval = pending
+        save() // Journal before moving; a restart can recover an interrupted removal.
+        io.beforeQuarantineMove?(item.url)
+        guard stageIdentity.matches(stage, in: folder),
+              renamex_np(item.url.path, payload.path, UInt32(RENAME_EXCL)) == 0 else {
+            clearPending(item.id, pending: pending)
+            lastError = "The file changed or could not be moved. Nothing was trashed."; return false
+        }
+        guard stageIdentity.matches(stage, in: folder), identity.sameObject(as: ShelfFileIdentity.read(payload)) else {
+            recoverPending(item.id, message: "The file changed during removal. Nothing was trashed.")
+            return false
+        }
+        do {
+            try io.trash(payload)
+            clearPending(item.id, pending: pending)
+            return true
+        } catch {
+            recoverPending(item.id, message: "Could not move a shelf copy to Trash.")
+            return false
+        }
+    }
+
+    private func clearPending(_ id: UUID, pending: ShelfPendingRemoval) {
+        // Only the exact, empty directory we created may be removed. Never
+        // recursively delete a directory containing an unknown/recovery file.
+        if pending.stageIdentity.matches(pending.stage, in: folder) { _ = rmdir(pending.stage.path) }
+        if let index = items.firstIndex(where: { $0.id == id }) { items[index].pendingRemoval = nil }
+    }
+
+    private func recoverPending(_ id: UUID, message: String) {
+        guard let index = items.firstIndex(where: { $0.id == id }), let pending = items[index].pendingRemoval else { return }
+        let item = items[index]
+        let stage = pending.stage
+        let payload = stage.appendingPathComponent(item.url.lastPathComponent)
+        let prefix = ".notchako-recovery-"
+        guard stage.lastPathComponent.hasPrefix(prefix), UUID(uuidString: String(stage.lastPathComponent.dropFirst(prefix.count))) != nil,
+              stage.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path,
+              item.url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path,
+              item.generatedIdentity?.originalPath == item.url.standardizedFileURL.path,
+              item.generatedIdentity?.parentPath == folder.resolvingSymlinksInPath().path else {
+            lastError = message + " Recovery record was invalid; nothing was moved."
+            return
+        }
+        guard pending.stageIdentity.matches(stage, in: folder) else {
+            // Missing stage after a successful Trash/crash is not proof of loss;
+            // keep the shelf row and never touch a replaced stage directory.
+            var info = stat()
+            if lstat(stage.path, &info) != 0 && errno == ENOENT { items[index].pendingRemoval = nil }
+            lastError = message + " Recovery folder unavailable; the shelf record was kept."
+            return
+        }
+        var info = stat()
+        if lstat(payload.path, &info) != 0 {
+            if errno == ENOENT { clearPending(id, pending: pending) }
+            lastError = message + " The shelf record was kept."
+            return
+        }
+        if renamex_np(payload.path, item.url.path, UInt32(RENAME_EXCL)) == 0 {
+            clearPending(id, pending: pending)
+            lastError = message + " The file was restored."
+            return
+        }
+        // The original path is now occupied or unavailable. Keep the exact
+        // quarantined bytes in an explicit referenced recovery row, never
+        // authorize further automatic deletion from their location.
+        let recoveredIdentity = ShelfFileIdentity.read(payload)
+        let recoveredLease = io.lease(payload)
+        let recovered = ShelfItem(url: payload, bookmark: recoveredLease.flatMap { io.bookmark($0.url) },
+                                  id: item.generatedIdentity?.sameObject(as: recoveredIdentity) == true ? id : UUID(),
+                                  isAvailable: recoveredLease != nil, referenceIdentity: recoveredIdentity)
+        if recovered.id == id {
+            thumbnails[item.url] = nil
+            items[index] = recovered; leases[id] = recoveredLease
+        } else {
+            items[index].pendingRemoval = nil
+            if !items.contains(where: { $0.url == payload }) {
+                items.append(recovered); leases[recovered.id] = recoveredLease
+            }
+        }
+        lastError = message + " The original location was occupied; a recovered reference was kept on the shelf."
     }
 
     func clear() {
@@ -241,33 +352,48 @@ private struct ShelfState: Codable {
     /// Retry missing/offline/revoked references without silently forgetting any row.
     func prune() {
         guard writable else { return }
-        for index in items.indices {
-            let old = items[index]
-            var item = old
-            let resolved = old.bookmark.flatMap(io.resolve)
-            let candidate = resolved?.0 ?? old.url
-            // A failed bookmark may denote an unavailable volume or moved file.
-            // Do not silently bind to an unrelated replacement at the old path.
-            let existing = leases[old.id]
-            let lease: ShelfAccessLease?
-            if old.bookmark != nil && resolved == nil && old.generatedIdentity?.matches(old.url, in: folder) != true {
-                lease = nil
-            } else if let existing, existing.url.standardizedFileURL == candidate.standardizedFileURL, io.readable(existing.url) {
-                lease = existing
-            } else { lease = io.lease(candidate) }
-            if let lease {
-                item.url = candidate.standardizedFileURL; item.isAvailable = true
-                leases[item.id] = lease
-                if old.bookmark == nil || resolved?.1 == true { item.bookmark = io.bookmark(lease.url) ?? old.bookmark }
-                if let identity = item.generatedIdentity, !identity.matches(item.url, in: folder) { item.generatedIdentity = nil }
-            } else {
-                item.isAvailable = false; leases[item.id] = nil
-            }
-            items[index] = item
-            if old.url != item.url || !item.isAvailable { thumbnails[old.url] = nil }
-            if item.isAvailable && thumbnails[item.url] == nil { makeThumbnail(item) }
+        for id in items.filter({ $0.pendingRemoval != nil }).map(\.id) {
+            recoverPending(id, message: "Recovered an interrupted removal.")
         }
+        for id in items.map(\.id) { refreshItem(id) }
         save()
+    }
+
+    /// Resolve the bookmark again before handing a URL to any native consumer.
+    /// A readable replacement pathname is not evidence that it is our file.
+    private func refreshItem(_ id: UUID) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        let old = items[index]
+        var item = old
+        let resolved = old.bookmark.flatMap(io.resolve)
+        let candidate = resolved?.0 ?? old.url
+        let existing = leases[id]
+        var lease: ShelfAccessLease?
+        if old.pendingRemoval != nil || (old.bookmark != nil && resolved == nil && old.generatedIdentity?.matches(old.url, in: folder) != true) {
+            lease = nil
+        } else if let existing, existing.url.standardizedFileURL == candidate.standardizedFileURL, io.readable(existing.url) {
+            lease = existing
+        } else { lease = io.lease(candidate) }
+        if let acquired = lease {
+            let actual = ShelfFileIdentity.readReference(acquired.url)
+            let verified = old.generatedIdentity != nil ? ShelfFileIdentity.read(acquired.url) : actual
+            if let expected = old.generatedIdentity ?? old.referenceIdentity, !expected.sameObject(as: verified) {
+                lease = nil // Retain the record, never silently adopt a replacement.
+            }
+            if lease != nil {
+                item.url = candidate.standardizedFileURL; item.isAvailable = true
+                leases[id] = acquired
+                item.referenceIdentity = old.referenceIdentity ?? actual
+                if old.bookmark == nil || resolved?.1 == true { item.bookmark = io.bookmark(acquired.url) ?? old.bookmark }
+                // Following a verified original outside the managed folder
+                // preserves access but permanently relinquishes deletion authority.
+                if let identity = item.generatedIdentity, !identity.matches(item.url, in: folder) { item.generatedIdentity = nil }
+            }
+        }
+        if lease == nil { item.isAvailable = false; leases[id] = nil }
+        items[index] = item
+        if old.url != item.url || !item.isAvailable { thumbnails[old.url] = nil }
+        if item.isAvailable && thumbnails[item.url] == nil { makeThumbnail(item) }
     }
 
     nonisolated static func isTemporary(_ url: URL) -> Bool {
@@ -326,6 +452,8 @@ private struct ShelfState: Codable {
 
     func access(_ item: ShelfItem) -> ShelfAccessLease? {
         guard writable else { return nil }
+        refreshItem(item.id)
+        save()
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { lastError = "This item is no longer on the shelf."; return nil }
         guard items[index].isAvailable, let lease = leases[item.id], io.readable(lease.url) else {
             items[index].isAvailable = false
