@@ -236,6 +236,25 @@ private struct ShelfScrollBar: View {
         .animation(.spring(response: 0.25, dampingFraction: 0.8), value: active)
         .animation(.easeOut(duration: 0.2), value: scroll.overflows)
         .help("Scroll the shelf")
+        .focusable(scroll.overflows)
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: scrollTo(scroll.clamped(scroll.offset - scroll.visible))
+            case .right: scrollTo(scroll.clamped(scroll.offset + scroll.visible))
+            default: break
+            }
+        }
+        .accessibilityLabel("Shelf scroll position")
+        .accessibilityValue(scroll.overflows ? "\(Int((scroll.clamped(scroll.offset) / max(scroll.content - scroll.visible, 1) * 100).rounded())) percent" : "All items visible")
+        .accessibilityAdjustableAction { direction in
+            guard scroll.overflows else { return }
+            switch direction {
+            case .increment: scrollTo(scroll.clamped(scroll.offset + scroll.visible))
+            case .decrement: scrollTo(scroll.clamped(scroll.offset - scroll.visible))
+            @unknown default: break
+            }
+        }
+        .accessibilityHidden(!scroll.overflows)
     }
 }
 
@@ -342,31 +361,57 @@ private struct ShelfTile: View {
     @State private var hovering = false
     @State private var pressed = false
     @State private var intent = ShelfDragIntent.undecided
+    @FocusState private var openFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let shelf = model.shelf
-        VStack(spacing: 4) {
-            Group {
-                if !item.isAvailable {
-                    Image(systemName: "doc.badge.exclamationmark")
-                        .font(.system(size: 24))
-                        .foregroundStyle(.white.opacity(0.6))
-                } else if let thumb = shelf.thumbnails[item.url] {
-                    Image(nsImage: thumb).resizable().aspectRatio(contentMode: .fit)
-                } else {
-                    Image(systemName: "doc").font(.system(size: 24))
-                }
+        interactiveTile
+            .contextMenu { itemActions }
+            .confirmationDialog("Move saved copy to Trash?", isPresented: $confirmSavedCopyRemoval, titleVisibility: .visible) {
+                Button("Move to Trash", role: .destructive) { remove() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This copy was saved by Notchako. You can recover it from Trash. If moving to Trash fails, it stays on the shelf.")
             }
-            .frame(width: 52, height: 52)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .shadow(color: .black.opacity(0.4), radius: 3, y: 2)
+            .help(tileHelp)
+            .accessibilityElement(children: .contain)
+    }
 
+    private var statusLabel: String {
+        if !item.isAvailable { return "Unavailable" }
+        return item.isGenerated ? "Saved copy" : "File reference"
+    }
+
+    private var removalLabel: String {
+        item.isGenerated ? "Move saved copy to Trash" : "Remove reference from shelf"
+    }
+
+    private var tileHelp: String {
+        item.name + " · " + (item.isAvailable ? statusLabel : "Unavailable; reconnect or retry")
+    }
+
+    private var primaryButton: some View {
+        Button(action: openItem) { tileLabel }
+            .buttonStyle(.plain)
+            .disabled(!canUseFile)
+            .focused($openFocused)
+            .accessibilityLabel(item.name)
+            .accessibilityValue(statusLabel)
+            .accessibilityHint(item.isAvailable ? "Open file" : "File unavailable; use options to retry")
+    }
+
+    private var tileLabel: some View {
+        VStack(spacing: 4) {
+            thumbnail
+                .frame(width: 52, height: 52)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .shadow(color: .black.opacity(0.4), radius: 3, y: 2)
             VStack(spacing: 1) {
                 Text(item.name)
                     .font(.system(size: 10, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(!item.isAvailable ? "Unavailable" : item.isGenerated ? "Saved copy" : "File reference")
+                Text(statusLabel)
                     .font(.system(size: 8, weight: .medium))
                     .foregroundStyle(.white.opacity(item.isAvailable ? 0.65 : 0.85))
                     .lineLimit(1)
@@ -376,49 +421,90 @@ private struct ShelfTile: View {
         }
         .frame(width: 74)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(hovering ? 0.1 : 0)))
-        .overlay(alignment: .topTrailing) {
-            if hovering {
-                Button {
-                    Sounds.play(.press)
-                    requestRemoval()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Color(white: 0.25)))
-                        .overlay(Circle().stroke(.white.opacity(0.15), lineWidth: 0.5))
-                }
-                .buttonStyle(.plain)
-                .padding(4)          // inside the tile, so the shelf edge never cuts it off
-                .help(item.isGenerated ? "Move saved copy to Trash" : "Remove reference from shelf")
-                .accessibilityLabel(item.isGenerated ? "Move saved copy to Trash" : "Remove reference from shelf")
-                .transition(.scale(scale: 0.4).combined(with: .opacity))
-            }
-        }
         .contentShape(Rectangle())
-        .scaleEffect(pressed ? 0.92 : (hovering ? 1.04 : 1))
-        .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
-        .animation(.spring(response: 0.25, dampingFraction: 0.65), value: hovering)
-        .animation(.spring(response: 0.2, dampingFraction: 0.6), value: pressed)
-        // Click: open it in its app (Preview for images, etc.).
-        .onTapGesture {
-            guard item.isAvailable, !model.isSnapshot else { return }
-            Sounds.play(.press)
-            pressed = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { pressed = false }
-            shelf.open(item)
-            showNotice(shelf.lastError)
+    }
+
+    @ViewBuilder private var thumbnail: some View {
+        if !item.isAvailable {
+            Image(systemName: "doc.badge.exclamationmark")
+                .font(.system(size: 24))
+                .foregroundStyle(.white.opacity(0.6))
+        } else if let thumb = model.shelf.thumbnails[item.url] {
+            Image(nsImage: thumb).resizable().aspectRatio(contentMode: .fit)
+        } else {
+            Image(systemName: "doc").font(.system(size: 24))
         }
-        // Drag sideways to scroll; pull it out of the row to take the full file with you.
-        .gesture(DragGesture(minimumDistance: 3)
+    }
+
+    private var tileWithBadges: some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return primaryButton
+            .background(shape.fill(.white.opacity(hovering || openFocused ? 0.1 : 0)))
+            .overlay(shape.strokeBorder(.white.opacity(openFocused ? 0.8 : 0), lineWidth: 1).allowsHitTesting(false))
+            .overlay(alignment: .topLeading) { optionsBadge }
+            .overlay(alignment: .topTrailing) { removeBadge }
+    }
+
+    @ViewBuilder private var optionsBadge: some View {
+        // Always-present native keyboard/VoiceOver route, including when
+        // an unavailable file's primary Open button is disabled.
+        if !model.isSnapshot {
+            Menu { itemActions } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Color(white: 0.25)))
+            }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .fixedSize()
+            .padding(4)
+            .accessibilityLabel("Options for \(item.name)")
+            .help("File options")
+            .disabled(!model.capturePresentationAllowed)
+        }
+    }
+
+    @ViewBuilder private var removeBadge: some View {
+        if hovering {
+            Button {
+                Sounds.play(.press)
+                requestRemoval()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 8, weight: .bold))
+                    .frame(width: 18, height: 18)
+                    .background(Circle().fill(Color(white: 0.25)))
+                    .overlay(Circle().stroke(.white.opacity(0.15), lineWidth: 0.5))
+            }
+            .buttonStyle(.plain)
+            .padding(4)
+            .help(removalLabel)
+            .accessibilityLabel(removalLabel)
+            .transition(.scale(scale: 0.4).combined(with: .opacity))
+        }
+    }
+
+    private var interactiveTile: some View {
+        tileWithBadges
+            .contentShape(Rectangle())
+            .scaleEffect(reduceMotion ? 1 : (pressed ? 0.92 : (hovering ? 1.04 : 1)))
+            .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
+            .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.65), value: hovering)
+            .animation(reduceMotion ? nil : .spring(response: 0.2, dampingFraction: 0.6), value: pressed)
+            .gesture(tileDrag)
+    }
+
+    private var tileDrag: some Gesture {
+        DragGesture(minimumDistance: 3)
             .onChanged { v in
                 let next = ShelfDragIntent.classify(v.translation, current: intent)
                 if next == .takeOut && intent != .takeOut {
                     if intent == .scroll { panEnded(0) }
                     if item.isAvailable {
-                        if !ShelfDragOut.begin(item, thumbnail: shelf.thumbnails[item.url], model: model) {
-                            showNotice(shelf.lastError ?? "File is unavailable to drag.")
+                        if !ShelfDragOut.begin(item, thumbnail: model.shelf.thumbnails[item.url], model: model) {
+                            showNotice(model.shelf.lastError ?? "File is unavailable to drag.")
                         }
                     } else {
                         showNotice("This file is unavailable. Reconnect its location or retry.")
@@ -430,43 +516,50 @@ private struct ShelfTile: View {
             .onEnded { v in
                 if intent == .scroll { panEnded(v.predictedEndTranslation.width) }
                 intent = .undecided
-            })
-        .contextMenu {
-            Button("Open") { shelf.open(item); showNotice(shelf.lastError) }.disabled(!item.isAvailable)
-            Button("Show in Finder") { shelf.reveal(item); showNotice(shelf.lastError) }.disabled(!item.isAvailable)
-            Button("Copy") { shelf.copy(item); showNotice(shelf.lastError) }.disabled(!item.isAvailable)
-            if !item.isAvailable {
-                Button("Retry Access") {
-                    shelf.prune()
-                    showNotice(shelf.lastError)
-                }
             }
-            Divider()
-            Button(item.isGenerated ? "Move Saved Copy to Trash" : "Remove Reference from Shelf") { requestRemoval() }
+    }
+
+    @ViewBuilder private var itemActions: some View {
+        Button("Open") { openItem() }.disabled(!item.isAvailable)
+        Button("Show in Finder") {
+            guard canUseFile else { return }
+            model.shelf.reveal(item); showNotice(model.shelf.lastError)
+        }.disabled(!item.isAvailable)
+        Button("Copy") {
+            guard canUseFile else { return }
+            model.shelf.copy(item); showNotice(model.shelf.lastError)
+        }.disabled(!item.isAvailable)
+        if !item.isAvailable {
+            Button("Retry Access") {
+                guard model.capturePresentationAllowed, !model.isSnapshot else { return }
+                model.shelf.prune(); showNotice(model.shelf.lastError)
+            }
         }
-        .confirmationDialog("Move saved copy to Trash?", isPresented: $confirmSavedCopyRemoval, titleVisibility: .visible) {
-            Button("Move to Trash", role: .destructive) { remove() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This copy was saved by Notchako. You can recover it from Trash. If moving to Trash fails, it stays on the shelf.")
+        Divider()
+        Button(item.isGenerated ? "Move Saved Copy to Trash" : "Remove Reference from Shelf") { requestRemoval() }
+    }
+
+    private var canUseFile: Bool { item.isAvailable && model.capturePresentationAllowed && !model.isSnapshot }
+
+    private func openItem() {
+        guard canUseFile else { return }
+        Sounds.play(.press)
+        if !reduceMotion {
+            pressed = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { pressed = false }
         }
-        .help(item.name + (item.isAvailable ? (item.isGenerated ? " · Saved copy" : " · File reference") : " · Unavailable; reconnect or retry"))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(item.name)
-        .accessibilityValue(item.isAvailable ? (item.isGenerated ? "Saved copy" : "File reference") : "Unavailable")
-        .accessibilityAction(named: Text("Open")) {
-            guard item.isAvailable, !model.isSnapshot else { return }
-            shelf.open(item); showNotice(shelf.lastError)
-        }
+        model.shelf.open(item)
+        showNotice(model.shelf.lastError)
     }
 
     private func requestRemoval() {
-        guard !model.isSnapshot else { return }
+        guard model.capturePresentationAllowed, !model.isSnapshot else { return }
         if item.isGenerated { confirmSavedCopyRemoval = true } else { remove() }
     }
 
     private func remove() {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { model.shelf.remove(item) }
+        guard model.capturePresentationAllowed, !model.isSnapshot else { return }
+        withAnimation(reduceMotion ? nil : .spring(response: 0.35, dampingFraction: 0.75)) { model.shelf.remove(item) }
         showNotice(model.shelf.lastError)
     }
 }
@@ -498,21 +591,25 @@ private struct AirDropZone: View {
     @State private var targeted = false
     @State private var hovering = false
     @State private var sent = 0
+    @FocusState private var sendFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         // Same curve as the notch corner it sits in, with an even gap all round.
         let shape = RoundedRectangle(cornerRadius: model.concentricRadius(), style: .continuous)
         let available = !model.shelf.items.isEmpty && model.shelf.items.allSatisfy(\.isAvailable)
+        ZStack {
+        Button { sendShelf() } label: {
         VStack(spacing: 6) {
             ZStack {
-                // Ripples spread out while you hold a file over it.
-                if targeted {
+                // No repeating animation in Reduce Motion.
+                if targeted && !reduceMotion {
                     Ripples().transition(.opacity)
                 }
                 AirDropGlyph()
                     .frame(width: 28, height: 28)
                     .symbolEffect(.bounce, value: sent)
-                    .scaleEffect(targeted ? 1.15 : 1)
+                    .scaleEffect(targeted && !reduceMotion ? 1.15 : 1)
             }
             .frame(width: 52, height: 52)
             Text(targeted ? "Let go" : "AirDrop")
@@ -528,29 +625,36 @@ private struct AirDropZone: View {
         .foregroundStyle(targeted ? Color.accentAirDrop : .white.opacity(hovering ? 0.9 : 0.65))
         .frame(width: 92)
         .frame(maxHeight: .infinity)
-        .background(shape.fill(targeted ? Color.accentAirDrop.opacity(0.16) : .white.opacity(hovering ? 0.08 : 0.04)))
+        .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .disabled(!available || model.isSnapshot || !model.capturePresentationAllowed)
+        .focused($sendFocused)
+        .accessibilityLabel("AirDrop shelf")
+        .accessibilityValue(available ? "Send shelf or drop files" : "Direct drop only")
+        }
+        .frame(width: 92)
+        .frame(maxHeight: .infinity)
+        .background(shape.fill(targeted ? Color.accentAirDrop.opacity(0.16) : .white.opacity(hovering || sendFocused ? 0.08 : 0.04)))
         .overlay(shape.stroke(targeted ? Color.accentAirDrop.opacity(0.7) : .white.opacity(0.12),
                               style: StrokeStyle(lineWidth: 1.5, dash: targeted ? [] : [5, 4])))
         .contentShape(shape)
-        .scaleEffect(targeted ? 1.05 : (hovering ? 1.02 : 1))
-        .animation(.spring(response: 0.3, dampingFraction: 0.6), value: targeted)
-        .animation(.easeOut(duration: 0.15), value: hovering)
+        .scaleEffect(reduceMotion ? 1 : (targeted ? 1.05 : (hovering ? 1.02 : 1)))
+        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.6), value: targeted)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: hovering)
         .onHover { hovering = $0; if $0 { Sounds.play(.hover) } }
-        .onTapGesture { sendShelf() }
         .modifier(AirDropTarget(model: model, targeted: $targeted) { outcome in
-            if outcome == .sent { sent += 1 }
+            if outcome == .sent && !reduceMotion { sent += 1 }
             showNotice(outcome.message)
         })
         .help(available ? "Drop files here to AirDrop them, or click to AirDrop everything on the shelf"
                         : model.shelf.items.isEmpty ? "Drop files here to AirDrop them"
                         : "Some shelf files are unavailable; reconnect before sending the shelf. Direct drops are still accepted.")
-        .accessibilityLabel("AirDrop")
-        .accessibilityValue(available ? "Send shelf or drop files" : "Direct drop only")
-        .accessibilityAction(named: Text("Send shelf")) { sendShelf() }
+        .accessibilityElement(children: .contain)
     }
 
     private func sendShelf() {
-        guard !model.isSnapshot else { return }
+        guard !model.isSnapshot, model.capturePresentationAllowed else { return }
         let items = model.shelf.items
         guard !items.isEmpty else { return }
         guard items.allSatisfy(\.isAvailable) else {
@@ -564,7 +668,7 @@ private struct AirDropZone: View {
         }
         Sounds.play(.press)
         AirDrop.send(leases) { outcome in
-            if outcome == .sent { sent += 1 }
+            if outcome == .sent && !reduceMotion { sent += 1 }
             showNotice(outcome.message)
         }
     }
@@ -580,7 +684,8 @@ private struct AirDropTarget: ViewModifier {
             content
         } else {
             content.onDrop(of: ShelfStore.dropTypes, isTargeted: $targeted) { providers in
-                AirDrop.sendDrop(providers, completion: onSend)
+                guard model.capturePresentationAllowed else { return false }
+                return AirDrop.sendDrop(providers, completion: onSend)
             }
         }
     }
@@ -607,6 +712,7 @@ private struct AirDropGlyph: View {
 
 private struct Ripples: View {
     @State private var go = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
@@ -615,10 +721,11 @@ private struct Ripples: View {
                     .stroke(Color.accentAirDrop.opacity(0.6), lineWidth: 1.5)
                     .scaleEffect(go ? 1.6 : 0.4)
                     .opacity(go ? 0 : 1)
-                    .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false).delay(Double(i) * 0.45), value: go)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 1.4).repeatForever(autoreverses: false).delay(Double(i) * 0.45), value: go)
             }
         }
-        .onAppear { go = true }
+        .onAppear { go = !reduceMotion }
+        .onChange(of: reduceMotion) { _, reduce in go = !reduce }
     }
 }
 

@@ -22,7 +22,7 @@ struct ExtensionsPane: View {
                 Text("Extensions").font(.system(size: 15, weight: .semibold, design: .rounded))
                 Text("More possibilities. Same lightweight notch.")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(.white.opacity(0.7))
             }
             Card {
                 ForEach(host.statuses) { status in
@@ -33,7 +33,7 @@ struct ExtensionsPane: View {
             }
             Text(footnote)
                 .font(.system(size: 11, weight: .medium, design: .rounded))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(.white.opacity(0.68))
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
@@ -80,17 +80,17 @@ private struct ExtensionRow: View {
                         if let version = card.version {
                             Text(version)
                                 .font(.system(size: 10, weight: .medium, design: .rounded))
-                                .foregroundStyle(.white.opacity(0.4))
+                                .foregroundStyle(.white.opacity(0.68))
                                 .lineLimit(1)
                         }
                     }
                     Text(card.summary)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .foregroundStyle(.white.opacity(0.7))
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                LiquidToggle(isOn: Binding(get: { status.isEnabled }, set: setEnabled))
+                LiquidToggle(isOn: Binding(get: { status.isEnabled }, set: setEnabled), title: "Enable \(status.descriptor.displayName)")
                     // Nothing to turn on until the app is installed and trusted.
                     .dimmed(status.lifecycle.installation != .present)
             }
@@ -109,7 +109,7 @@ private struct ExtensionRow: View {
             if let help = card.troubleshooting {
                 Text(help)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(.white.opacity(0.68))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 30)
             }

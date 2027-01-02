@@ -12,6 +12,14 @@ enum NotchState: Equatable {
 
 enum ExpandedPage: Equatable { case home, mirror, settings, shelf }
 
+/// Keyboard/status entry destinations deliberately exclude the camera.
+enum NotchEntryDestination: Equatable {
+    case home, settings, shelf
+    var page: ExpandedPage {
+        switch self { case .home: .home; case .settings: .settings; case .shelf: .shelf }
+    }
+}
+
 enum SettingsTab: String, CaseIterable, Identifiable {
     case general = "General", notch = "Notch", music = "Music", sounds = "Sounds", alerts = "Alerts", about = "About"
     #if EXTENSION_HOST
@@ -115,6 +123,11 @@ final class NotchModel {
     private(set) var isEditing = false
     /// Typing in a note or name: the notch stays open until you click away.
     private(set) var isTyping = false
+    /// An explicit status-menu or reopen request keeps the panel available
+    /// to keyboard navigation independently of pointer hover.
+    private(set) var keyboardSessionActive = false
+    private(set) var keyboardEntryGeneration: UInt64 = 0
+    private(set) var keyboardEntryDestination: NotchEntryDestination?
     /// Gives the keyboard back to the app you were using (set by the panel).
     @ObservationIgnored var releaseKeyboard: (() -> Void)?
     /// Reconcile a stale hover target when an automatic charging resize occurs.
@@ -273,6 +286,8 @@ final class NotchModel {
                 tinyMirrorLive = false
                 isEditing = false
                 isTyping = false
+                keyboardSessionActive = false
+                keyboardEntryDestination = nil
                 isHovering = false
                 dropTargeted = false
                 draggingOut = false
@@ -503,7 +518,7 @@ final class NotchModel {
         if on && page != .home { show(.home) }
         morph(openAnimation) { isEditing = on }
         if !on {
-            releaseKeyboard?()
+            if !keyboardSessionActive { releaseKeyboard?() }
             if !isHovering && state == .expanded { scheduleCollapse(after: prefs.closeDelay) }
         }
     }
@@ -515,7 +530,38 @@ final class NotchModel {
     }
 
     /// Settings, arranging and typing keep the notch open when the mouse leaves.
-    var isSticky: Bool { page == .settings || isEditing || isTyping }
+    var isSticky: Bool { keyboardSessionActive || page == .settings || isEditing || isTyping }
+
+    /// Explicit app/menu entry, not simulated pointer hover. Do not restore
+    /// a prior camera page, mirror request, or private expanded snapshot.
+    @discardableResult
+    func openFromKeyboard(_ destination: NotchEntryDestination) -> Bool {
+        guard captureAvailability.isAllowed else { return false }
+        cancelHoverOpen()
+        cancelHoverClose()
+        closeMirrorCapture()
+        cancelChargingPreview()
+        keyboardSessionActive = true
+        keyboardEntryGeneration &+= 1
+        keyboardEntryDestination = destination
+        morph(openAnimation) {
+            state = .expanded
+            page = destination.page
+            tinyMirrorLive = false
+            isEditing = false
+            isTyping = false
+        }
+        withdrawEstimateReadWindow()
+        return true
+    }
+
+    /// Escape/focus loss ends only an explicitly opened keyboard session.
+    @discardableResult
+    func endKeyboardSession() -> Bool {
+        guard keyboardSessionActive else { return false }
+        collapseNow()
+        return true
+    }
 
     /// You clicked somewhere else on screen.
     func clickedOutside() {
@@ -648,6 +694,8 @@ final class NotchModel {
             tinyMirrorLive = false      // camera is never left on after closing
             isEditing = false
             isTyping = false
+            keyboardSessionActive = false
+            keyboardEntryDestination = nil
         }
         releaseKeyboard?()
         #if NOTCHWHO_EXTENSION
@@ -751,6 +799,8 @@ final class NotchModel {
 
     func show(_ page: ExpandedPage) {
         guard captureAvailability.isAllowed else { return }
+        // Ordinary page navigation is not a new keyboard-entry focus request.
+        keyboardEntryDestination = nil
         if page == .settings { cancelHoverClose() }
         if page == .mirror && self.page != .mirror {
             if tinyMirrorLive {
@@ -814,7 +864,7 @@ final class NotchModel {
 
     func closeSettings() {
         guard page == .settings else { return }
-        if isHovering { show(.home) } else { collapseNow() }
+        if isHovering || keyboardSessionActive { show(.home) } else { collapseNow() }
     }
 
     func selectTab(_ tab: SettingsTab) {

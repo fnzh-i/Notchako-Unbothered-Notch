@@ -4,6 +4,8 @@ import Observation
 
 /// Borderless, transparent panel that floats above the menu bar on every Space.
 final class NotchPanel: NSPanel {
+    var onKeyboardEscape: (() -> Bool)?
+
     init() {
         super.init(contentRect: .zero,
                    styleMask: [.borderless, .nonactivatingPanel],
@@ -22,6 +24,18 @@ final class NotchPanel: NSPanel {
     }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    override func cancelOperation(_ sender: Any?) {
+        if onKeyboardEscape?() != true { super.cancelOperation(sender) }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        // Only the explicitly focused panel's local Escape; no global key
+        // monitor, accessibility trust, Input Monitoring or event tap.
+        if isKeyWindow && event.type == .keyDown && event.keyCode == 53,
+           onKeyboardEscape?() == true { return }
+        super.sendEvent(event)
+    }
 }
 
 /// Lets buttons respond on the first click without activating the app.
@@ -41,6 +55,7 @@ final class NotchPanelController {
     private var isHovering = false
     private var placement: PanelPlacement?
     private var screenObserver: NSObjectProtocol?
+    private var keyObserver: NSObjectProtocol?
     /// Drag pasteboard count at the last mouse-down: if it changes during a
     /// drag, a file (not just the mouse) is being dragged.
     private var dragCountAtMouseDown = NSPasteboard(name: .drag).changeCount
@@ -50,6 +65,7 @@ final class NotchPanelController {
         let host = FirstClickHostingView(rootView: NotchView(model: model))
         host.sizingOptions = []            // skip auto-layout size work
         panel.contentView = host
+        panel.onKeyboardEscape = { [weak model] in model?.endKeyboardSession() ?? false }
         model.capturePresentationChanged = { [weak self] allowed in self?.setCapturePresentation(allowed: allowed) }
         reposition()
         setCapturePresentation(allowed: model.captureAvailability.isAllowed)
@@ -61,6 +77,15 @@ final class NotchPanelController {
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.reposition() } }
+        keyObserver = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
+                                                             object: panel, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                // Let an app-owned modal (for example, a file picker) take
+                // focus without discarding the underlying keyboard session.
+                guard let self, !self.panel.isKeyWindow, NSApp.modalWindow == nil else { return }
+                _ = self.model.endKeyboardSession()
+            }
+        }
 
         // Event-driven hover detection (no timers). Global = other apps are
         // in front; local = the mouse is over our own panel.
@@ -118,9 +143,34 @@ final class NotchPanelController {
         reconcileGeometryHover()
     }
 
+    /// Explicit keyboard/menu activation only. Mouse hover retains ordinary
+    /// nonactivating behavior; the panel window never changes its edition.
+    var canOpenKeyboardDestination: Bool { placement != nil && model.captureAvailability.isAllowed }
+
+    @discardableResult
+    func openKeyboardDestination(_ destination: NotchEntryDestination) -> Bool {
+        guard canOpenKeyboardDestination, model.openFromKeyboard(destination) else { return false }
+        panel.becomesKeyOnlyIfNeeded = false
+        panel.ignoresMouseEvents = !containsPointer(NSEvent.mouseLocation)
+        panel.makeKeyAndOrderFront(nil)
+        if let host = panel.contentView { panel.makeFirstResponder(host) }
+        let request = model.keyboardEntryGeneration
+        // Settings owns its selected-tab focus request. For other pages,
+        // choose the first native key view after the new content is mounted.
+        if destination != .settings {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.panel.isKeyWindow, self.model.keyboardSessionActive,
+                      self.model.keyboardEntryGeneration == request else { return }
+                self.panel.selectNextKeyView(nil)
+            }
+        }
+        return true
+    }
+
     private func setCapturePresentation(allowed: Bool) {
         isHovering = false
         panel.ignoresMouseEvents = true
+        if !allowed { panel.becomesKeyOnlyIfNeeded = true }
         if allowed && placement != nil { panel.orderFrontRegardless() }
         else { panel.orderOut(nil) }
     }
@@ -164,6 +214,7 @@ final class NotchPanelController {
 
     /// If you typed in the notch, hand the keyboard back to the app in front.
     private func releaseKeyboard() {
+        panel.becomesKeyOnlyIfNeeded = true
         guard panel.isKeyWindow else { return }
         panel.makeFirstResponder(nil)
         panel.orderOut(nil)
@@ -197,6 +248,7 @@ final class NotchPanelController {
     deinit {
         monitors.forEach(NSEvent.removeMonitor)
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
     }
 
 }

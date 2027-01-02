@@ -217,7 +217,7 @@ struct DirectUpdateSettings: View {
                 Row("Automatically check for updates") {
                     LiquidToggle(isOn: Binding(get: { updater.automaticallyChecks }, set: updater.setAutomaticChecks))
                 }
-                Row(updater.availableVersion.map { "Version \($0) available" } ?? "Notchako Direct") {
+                Row(updater.availableVersion.map { "Version \($0) available" } ?? "Notchako Direct", labelsControl: false) {
                     PillButton(updater.availableVersion == nil ? "Check for Updates…" : "Update…",
                                symbol: "arrow.down.circle", tint: .green, action: updater.checkForUpdates)
                         .dimmed(!updater.canCheck)
