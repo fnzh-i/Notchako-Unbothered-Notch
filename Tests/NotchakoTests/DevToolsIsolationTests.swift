@@ -85,6 +85,12 @@ import Testing
         first.shelf.clear()
         #expect(!FileManager.default.fileExists(atPath: firstFile.path))
         #expect(FileManager.default.fileExists(atPath: secondFile.path))
+        let firstRecovery = DevTools.fixtureRecoveryFolder(for: first.shelf.folder)
+        let secondRecovery = DevTools.fixtureRecoveryFolder(for: second.shelf.folder)
+        let recovered = try FileManager.default.contentsOfDirectory(at: firstRecovery, includingPropertiesForKeys: nil)
+        #expect(recovered.count == 1)
+        #expect(try Data(contentsOf: #require(recovered.first)) == payload)
+        #expect(!FileManager.default.fileExists(atPath: secondRecovery.path))
 
         #if EXTENSION_HOST
         // Do not start or invoke permission/open methods on a fixture host:
@@ -104,6 +110,8 @@ import Testing
         DevTools.clearFixtures()
         #expect(!FileManager.default.fileExists(atPath: first.shelf.folder.path))
         #expect(!FileManager.default.fileExists(atPath: second.shelf.folder.path))
+        #expect(!FileManager.default.fileExists(atPath: firstRecovery.path))
+        #expect(!FileManager.default.fileExists(atPath: secondRecovery.path))
     }
 
     @Test func trackedFixtureDefaultsAndFoldersAreClearedWithoutRemovingOtherData() throws {

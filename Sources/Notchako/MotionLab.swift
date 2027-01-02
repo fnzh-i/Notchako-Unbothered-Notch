@@ -154,8 +154,26 @@ enum DevTools {
     static func fixtureShelf(store: UserDefaults) -> ShelfStore {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("notchako-fixture-shelf-\(UUID().uuidString)", isDirectory: true)
-        fixtureFolders.append(folder)
-        return ShelfStore(store: store, folder: folder, keepsTemporaryFiles: false)
+        let recovery = fixtureRecoveryFolder(for: folder)
+        fixtureFolders.append(contentsOf: [folder, recovery])
+        var io = ShelfIO.live
+        // Debug screenshots/tests never put synthetic content in the owner's
+        // system Trash. Preserve removed bytes in a fixture-owned sibling.
+        io.trash = { source in
+            let stage = source.deletingLastPathComponent()
+            guard stage.lastPathComponent.hasPrefix(".notchako-recovery-"),
+                  stage.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            try FileManager.default.createDirectory(at: recovery, withIntermediateDirectories: true)
+            let destination = recovery.appendingPathComponent(UUID().uuidString + "-" + source.lastPathComponent)
+            try FileManager.default.moveItem(at: source, to: destination)
+        }
+        return ShelfStore(store: store, folder: folder, keepsTemporaryFiles: false, io: io)
+    }
+
+    static func fixtureRecoveryFolder(for folder: URL) -> URL {
+        folder.deletingLastPathComponent().appendingPathComponent(folder.lastPathComponent + ".recovery", isDirectory: true)
     }
 
     static func freshLayouts() -> LayoutStore {
