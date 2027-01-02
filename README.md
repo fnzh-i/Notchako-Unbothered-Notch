@@ -14,7 +14,7 @@ Hover over the notch and it flows open: mid-motion it takes the shape of the sha
 
 - **Lightweight:** built in native Swift and SwiftUI, with no Electron or web views. It uses about 20 MB of memory and 0% CPU when idle (about 2% while the music bars are moving).
 - **Fluid motion:** one shades-shaped outline that morphs between states with a soft squash and stretch. Separate springs for opening and closing, plus staggered content fades.
-- **Event-driven:** it only does work when something actually happens, so nothing checks in the background on a timer.
+- **Event-driven where possible:** uses system notifications and on-demand activity. The scripted music player also checks periodically while running.
 - **Accessible:** it respects macOS Reduce Motion, and screen readers announce real values instead of the animated frames in between.
 - **Reusable motion system:** includes **FluidMotion**, a separate SwiftUI module for rolling counters and text reveals that you can use in your own apps.
 
@@ -101,15 +101,15 @@ All settings save automatically.
 
 ### Privacy
 
-**Local first.** Everything Notchako keeps (your shelf, notes, widget layouts and settings) is stored on your Mac only. There are no accounts, no analytics and no tracking, and Notchako never collects or sends any of your data.
+**Local first.** Shelf references and app-owned copies, notes, widget layouts and settings stay on your Mac. There are no accounts, advertisements or developer analytics. The [Privacy Policy](https://notchako-website.vercel.app/privacy) is accessible from Settings → About.
 
-The camera only runs while a mirror is showing the live preview, and stops the moment you turn it off or the notch closes. Video is shown on screen only: nothing is recorded, saved or sent anywhere.
+The mirror uses camera permission for a live preview; it does not save photos or video. Turning off the mirror or closing it requests capture to stop. Calendar permission allows the widget to read upcoming events locally. Selecting an event opens Calendar.
 
-The calendar widget asks for calendar access the first time you use it. Events are read on your Mac only and never sent anywhere.
+The standalone Mac App Store and legacy builds analyze system audio in memory for music bars, with system permission. No audio recording is saved. Extension builds leave capture to the separately installed Browser Live Audio companion, which requires its own consent and permission. It shares band levels locally and, in Direct, also track details and artwork, not audio recordings.
 
-For the music bars, sound is analysed in memory a split second at a time and thrown away. It only runs while the bars are on screen and music is playing. Nothing is recorded, saved or sent anywhere. Where the Browser Live Audio extension does this instead, it sends Notchako only four band levels, never any audio.
+The scripted Apple Music and Spotify player (Mac App Store builds and the Direct fallback) uses Automation permission. Spotify may supply an HTTPS cover-art address, which Notchako requests from the artwork provider. The provider receives ordinary network request information, including IP address and the requested artwork address. In Direct builds with the optional updater, manual update checks and explicitly enabled automatic checks contact GitHub. System profiling and automatic installation are disabled.
 
-Extensions are separate apps with their own permissions and their own data. Notchako never reads what they store, and they never read what Notchako stores. Turning an extension on never opens a permission prompt, the camera or audio capture by itself.
+Optional companions have separate permissions and storage. Notchako exchanges the activity information needed to draw their UI over local IPC. NotchWho is experimental and Direct-only; the public release includes no recognition models, is not Face ID and cannot unlock macOS. Turning on an extension alone does not authorize capture. Use feature settings or macOS Privacy & Security to change permissions. Remove notes or clear shelf items to remove app-owned content; original files outside the shelf are not deleted.
 
 Macs without a notch (or external displays) get a drawn notch at the top centre of the screen.
 

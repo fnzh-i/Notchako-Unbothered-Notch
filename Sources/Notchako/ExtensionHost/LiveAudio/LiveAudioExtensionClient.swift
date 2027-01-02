@@ -26,6 +26,15 @@ final class LiveAudioExtensionClient: AudioLevelSource {
         /// The companion holds its visualization activity. Levels are only
         /// live while it does, so ending the activity stops the live bars.
         var visualizing = false
+        var wanted = false
+        var presentationAllowed = true
+        var generation: UInt64 = 0
+
+        mutating func zero() {
+            levels = [Float](repeating: 0, count: AudioBands.count)
+            lastSignal = -TimeInterval.infinity
+            visualizing = false
+        }
     }
     nonisolated private let shared = OSAllocatedUnfairLock(initialState: Levels())
     nonisolated private let clock: @Sendable () -> TimeInterval
@@ -34,6 +43,8 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     private(set) var isConnected = false
     /// The bars want live levels.
     private(set) var captureWanted = false
+    private(set) var presentationAllowed = true
+    @ObservationIgnored var onPresentationAllowedChange: ((Bool) -> Void)?
     /// Called when the companion connects or goes away.
     @ObservationIgnored var onConnectionChange: ((Bool) -> Void)?
     #if DIRECT_DISTRIBUTION
@@ -59,23 +70,77 @@ final class LiveAudioExtensionClient: AudioLevelSource {
 
     nonisolated func snapshot() -> (levels: [Float], live: Bool) {
         let now = clock()
-        return shared.withLock { ($0.levels, $0.visualizing && now - $0.lastSignal < Self.staleAfter) }
+        return shared.withLock { ($0.levels, $0.presentationAllowed && $0.wanted && $0.visualizing && now - $0.lastSignal < Self.staleAfter) }
+    }
+
+    nonisolated private func requestCapture(_ wanted: Bool) -> UInt64 {
+        shared.withLock {
+            let desired = wanted && $0.presentationAllowed
+            if $0.wanted != desired {
+                $0.wanted = desired
+                $0.generation &+= 1
+            }
+            if !desired { $0.zero() }
+            return $0.generation
+        }
     }
 
     nonisolated func setActive(_ active: Bool) {
+        // Record the newest request and synchronously zero a revoked frame.
+        // An older off-main start waiting for MainActor cannot win afterwards.
+        let generation = requestCapture(active)
         if Thread.isMainThread {
-            MainActor.assumeIsolated { setCaptureWanted(active) }
+            MainActor.assumeIsolated { applyCapture(generation: generation) }
         } else {
-            Task { @MainActor in self.setCaptureWanted(active) }
+            Task { @MainActor in self.applyCapture(generation: generation) }
         }
     }
 
     func setCaptureWanted(_ wanted: Bool) {
-        guard wanted != captureWanted else { return }
-        captureWanted = wanted
+        applyCapture(generation: requestCapture(wanted))
+    }
+
+    private func applyCapture(generation: UInt64) {
+        let current = shared.withLock { state -> Bool? in
+            state.generation == generation ? state.wanted : nil
+        }
+        guard let current, current != captureWanted else { return }
+        captureWanted = current
         sendCapture()
-        if !wanted { clearLevels() }
         updateNeeded()
+    }
+
+    /// Revoking permission to present capture invalidates both queued wishes
+    /// and displayed frames. Reopening the gate does not restore capture.
+    func setCapturePresentationAllowed(_ allowed: Bool) {
+        guard allowed != presentationAllowed else { return }
+        let generation = shared.withLock {
+            $0.presentationAllowed = allowed
+            $0.wanted = false
+            $0.generation &+= 1
+            $0.zero()
+            return $0.generation
+        }
+        presentationAllowed = allowed
+        applyCapture(generation: generation)
+        #if DIRECT_DISTRIBUTION
+        if !allowed {
+            channel.send(NowPlayingSubscription(enabled: false), replaceable: true)
+            let hadInfo = info != nil
+            info = nil
+            artworkID = nil
+            artworkBytes = nil
+            setPlayingApplication(nil)
+            if hadInfo { update?(nil, nil) }
+        }
+        #endif
+        onPresentationAllowedChange?(allowed)
+        updateNeeded()
+        #if DIRECT_DISTRIBUTION
+        if allowed && nowPlayingWanted {
+            channel.send(NowPlayingSubscription(enabled: true), replaceable: true)
+        }
+        #endif
     }
 
     #if DIRECT_DISTRIBUTION
@@ -88,7 +153,7 @@ final class LiveAudioExtensionClient: AudioLevelSource {
         self.update = update
         guard !nowPlayingWanted else { return }
         nowPlayingWanted = true
-        channel.send(NowPlayingSubscription(enabled: true))
+        if presentationAllowed { channel.send(NowPlayingSubscription(enabled: true), replaceable: true) }
         updateNeeded()
     }
 
@@ -100,11 +165,12 @@ final class LiveAudioExtensionClient: AudioLevelSource {
         setPlayingApplication(nil)
         guard nowPlayingWanted else { return }
         nowPlayingWanted = false
-        channel.send(NowPlayingSubscription(enabled: false))
+        channel.send(NowPlayingSubscription(enabled: false), replaceable: true)
         updateNeeded()
     }
 
     func send(_ command: PlayerCommand, current: NowPlayingInfo?) {
+        guard presentationAllowed else { return }
         if case .seek(let seconds) = command, NowPlayingTiming.position(seconds) == nil { return }
         let playback: PlaybackCommand = switch command {
         case .togglePlayPause: PlaybackCommand(action: .togglePlayPause)
@@ -122,12 +188,14 @@ final class LiveAudioExtensionClient: AudioLevelSource {
 
     /// A body that does not decode is counted against the connection.
     func receive(_ event: ExtensionEvent) {
+        guard presentationAllowed, isConnected else { return }
         if event.carries(AudioLevelsEvent.self) {
             guard let levels = channel.decode(event, as: AudioLevelsEvent.self), captureWanted else { return }
             let given = Array(levels.levels.prefix(AudioBands.count))
             let values = given + [Float](repeating: 0, count: AudioBands.count - given.count)
             let now = clock()
             shared.withLock { state in
+                guard state.presentationAllowed, state.wanted, state.visualizing else { return }
                 state.levels = values
                 if levels.signal { state.lastSignal = now }
             }
@@ -160,20 +228,22 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     func companionConnected() {
         guard !isConnected else { return }
         isConnected = true
-        // A fresh session knows nothing: repeat what Notchako wants.
-        sendCapture()
-        #if DIRECT_DISTRIBUTION
-        channel.send(NowPlayingSubscription(enabled: nowPlayingWanted))
-        #endif
+        // A fresh, allowed session can receive the current (not stale) wish.
+        if presentationAllowed {
+            sendCapture()
+            #if DIRECT_DISTRIBUTION
+            channel.send(NowPlayingSubscription(enabled: nowPlayingWanted), replaceable: true)
+            #endif
+        }
         onConnectionChange?(true)
     }
 
     /// The Mac woke and the companion resumed: repeat what Notchako wants.
     func companionResumed() {
-        guard isConnected else { return }
+        guard isConnected, presentationAllowed else { return }
         sendCapture()
         #if DIRECT_DISTRIBUTION
-        channel.send(NowPlayingSubscription(enabled: nowPlayingWanted))
+        channel.send(NowPlayingSubscription(enabled: nowPlayingWanted), replaceable: true)
         #endif
     }
 
@@ -195,18 +265,20 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     /// The host's activity coordinator gained or lost this companion's
     /// visualization activity (begun, ended, expired or dropped on disconnect).
     func visualizationChanged(_ active: Bool) {
-        let ended = shared.withLock { state -> Bool in
-            let was = state.visualizing
-            state.visualizing = active
-            return was && !active
+        shared.withLock { state in
+            if active && state.presentationAllowed && state.wanted && isConnected {
+                state.visualizing = true
+            } else {
+                state.zero()
+            }
         }
-        if ended { clearLevels() }
     }
 
     // MARK: Helpers
 
     private func sendCapture() {
-        channel.send(AudioCaptureCommand(enabled: captureWanted, bandCount: AudioBands.count), replaceable: true)
+        let desired = shared.withLock { $0.presentationAllowed && $0.wanted }
+        channel.send(AudioCaptureCommand(enabled: desired, bandCount: AudioBands.count), replaceable: true)
     }
 
     #if DIRECT_DISTRIBUTION
@@ -215,18 +287,18 @@ final class LiveAudioExtensionClient: AudioLevelSource {
     }
     #endif
 
-    /// Forgets the levels; whether the companion visualizes is the coordinator's to say.
+    /// A connection end invalidates its frame and visualization activity.
     private func clearLevels() {
-        shared.withLock { $0 = Levels(visualizing: $0.visualizing) }
+        shared.withLock { $0.zero() }
     }
 
     /// Wanted while it is on and Notchako wants live levels (or, in Direct,
     /// now-playing data).
     private func updateNeeded() {
         #if DIRECT_DISTRIBUTION
-        channel.setNeeded(captureWanted || nowPlayingWanted)
+        channel.setNeeded(presentationAllowed && (captureWanted || nowPlayingWanted))
         #else
-        channel.setNeeded(captureWanted)
+        channel.setNeeded(presentationAllowed && captureWanted)
         #endif
     }
 

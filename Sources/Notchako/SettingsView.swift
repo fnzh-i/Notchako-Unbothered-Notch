@@ -259,11 +259,15 @@ struct MusicPane: View {
             }
             #elseif APPSTORE
             // The App Store only allows public APIs, which can't see browsers.
-            HStack(spacing: 6) {
-                Text("Want browser music support?")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Browser music requires Notchako Direct and the separately installed Browser Live Audio companion. Enable it in Extensions; live bars also require audio permission.")
                     .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.45))
-                LinkText("Download from GitHub", url: AppInfo.githubDownload)
+                    .foregroundStyle(.white.opacity(0.55))
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    LinkText("Direct", url: AppInfo.githubDownload)
+                    LinkText("Browser Live Audio", url: AppInfo.browserAudioDownload)
+                }
             }
             #endif
         }
@@ -439,13 +443,6 @@ private struct AboutPane: View {
 
 /// Local first: what Notchako does (and doesn't do) with your stuff.
 private struct PrivacyCard: View {
-    private var privacyDescription: String {
-        #if DIRECT_UPDATER
-        "Your shelf, notes, layouts and settings stay on this Mac. No accounts or tracking. Update checks contact GitHub when enabled or requested; no system profiling."
-        #else
-        "Your shelf, notes, layouts and settings stay on this Mac. No accounts, no tracking, and no data is ever collected or sent anywhere."
-        #endif
-    }
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "lock.shield.fill")
@@ -454,10 +451,15 @@ private struct PrivacyCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Local first and private")
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
-                Text(privacyDescription)
+                Text(AppInfo.privacyDescription)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.white.opacity(0.55))
                     .fixedSize(horizontal: false, vertical: true)
+                Link("Privacy Policy", destination: AppInfo.privacyPolicy)
+                    .font(.system(size: 12, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.green)
+                    .accessibilityHint("Opens the privacy policy in your browser")
+                    .padding(.top, 4)
             }
             Spacer(minLength: 0)
         }

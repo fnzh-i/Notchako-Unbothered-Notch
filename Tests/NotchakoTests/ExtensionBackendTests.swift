@@ -359,34 +359,45 @@ import NotchWhoContract
 
     // MARK: Sleep and quit
 
-    @Test func sleepSuspendsAndWakeResumes() async throws {
+    @Test func sleepRevokesCaptureAndWakeRequiresFreshIntent() async throws {
         let (harness, companion) = try await audioHarness()
         let live = harness.host.liveAudio
         live.setCaptureWanted(true)
         #expect(await eventually { live.isConnected })
-        #expect(await eventually { companion.received(AudioCaptureCommand.self).count >= 1 })
+        #expect(await eventually { companion.received(AudioCaptureCommand.self).contains { $0.enabled } })
         harness.workspace.send(.willSleep)
-        #expect(await eventually { companion.lifecycleActions == [.suspend] })
-        let before = companion.received(AudioCaptureCommand.self).count
+        #expect(await eventually { companion.lifecycleActions.contains(.suspend) })
+        #expect(await eventually { !live.isConnected })
+        #expect(!live.captureWanted)
+        #expect(!live.snapshot().live && live.snapshot().levels == [0, 0, 0, 0])
+        let before = companion.received(AudioCaptureCommand.self).filter(\.enabled).count
+        live.setCaptureWanted(true) // stale UI request during sleep
         harness.workspace.send(.didWake)
-        #expect(await eventually { companion.lifecycleActions == [.suspend, .resume] })
-        // The client repeats what it wants after the resume.
-        #expect(await eventually { companion.received(AudioCaptureCommand.self).count > before })
-        #expect(companion.received(AudioCaptureCommand.self).last?.enabled == true)
+        await settle()
+        #expect(!live.captureWanted)
+        #expect(companion.received(AudioCaptureCommand.self).filter(\.enabled).count == before)
+        #expect(!live.isConnected)
+        // Fresh authoritative model/user intent may start a new generation.
+        live.setCaptureWanted(true)
+        #expect(await eventually { live.isConnected })
+        #expect(await eventually { companion.received(AudioCaptureCommand.self).filter(\.enabled).count > before })
         await harness.tearDown()
     }
 
-    @Test func companionLostDuringSleepIsReachedAgainOnWake() async throws {
+    @Test func companionLostDuringSleepIsNotRelaunchedWithoutFreshIntent() async throws {
         let (harness, companion) = try await audioHarness()
         let live = harness.host.liveAudio
         live.setCaptureWanted(true)
         #expect(await eventually { live.isConnected })
         harness.workspace.send(.willSleep)
-        // Companions stop on their own when the Mac sleeps.
+        #expect(await eventually { !live.isConnected })
         await companion.current?.stop(.idle)
         companion.crash()
-        #expect(await eventually { !live.isConnected })
         harness.workspace.send(.didWake)
+        await settle()
+        #expect(!live.isConnected)
+        #expect(companion.launches.value == 1)
+        live.setCaptureWanted(true)
         #expect(await eventually { live.isConnected })
         #expect(companion.launches.value == 2)
         await harness.tearDown()

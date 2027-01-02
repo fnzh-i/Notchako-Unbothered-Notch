@@ -32,7 +32,7 @@ class DevToolsIsolationChecks(unittest.TestCase):
         self.assertRegex(main, r"private lazy var model\s*=\s*NotchModel")
         gate = main.index("if DevTools.runIfRequested() { return }")
         for live_action in ("liveSessionStarted = true", "model.prefs.applySounds()",
-                            "model.extensions.start()", "battery.start()",
+                            "model.extensions.start()", "battery.start()", "captureLifecycle.start",
                             "model.startMusic()", "DirectUpdater.shared.startConfigured()"):
             with self.subTest(action=live_action):
                 self.assertGreater(main.index(live_action), gate)
@@ -66,19 +66,20 @@ class DevToolsIsolationChecks(unittest.TestCase):
     def test_snapshot_audio_and_camera_paths_guard_actual_capture_boundaries(self):
         model = (SOURCES / "NotchModel.swift").read_text()
         audio = model.split("private func updateAudioTap()", 1)[1].split("func showPeek(", 1)[0]
-        self.assertRegex(audio, r"audioLevels.setActive\(\s*!isSnapshot\s*&&")
+        self.assertRegex(model, r"capturePresentationAllowed:\s*Bool\s*\{\s*captureAvailability.isAllowed\s*&&\s*!isSnapshot")
+        self.assertRegex(audio, r"audioLevels.setActive\(\s*capturePresentationAllowed\s*&&")
         levels = model.split("func visualizerLevels(at", 1)[1].split("func visualizerAppeared()", 1)[0]
         self.assertRegex(levels, r"if !isSnapshot && prefs.visualizerMode == \.live")
         self.assertIn("SyntheticLevels.levels(at: date)", levels)
         view = (SOURCES / "NotchView.swift").read_text()
-        for method, lifecycle in (("start", "onAppear"), ("stop", "onDisappear")):
-            with self.subTest(method=method):
-                calls = view.count(f"camera.{method}()")
-                guarded = len(re.findall(
-                    rf"\.{lifecycle}\s*\{{\s*if !model\.isSnapshot\s*\{{\s*camera\.{method}\(\)\s*\}}\s*\}}",
-                    view))
-                self.assertGreaterEqual(calls, 2, "Both mirror variants should remain covered")
-                self.assertEqual(calls, guarded, "Every camera call must exclude snapshots")
+        self.assertNotIn("camera.start()", view)
+        self.assertNotIn("camera.stop()", view)
+        self.assertEqual(view.count("model.mirrorPresentationAppeared(request: request"), 2)
+        self.assertEqual(view.count("model.mirrorPresentationDisappeared(request: request"), 2)
+        start = model.split("func mirrorPresentationAppeared(", 1)[1].split("func mirrorPresentationDisappeared(", 1)[0]
+        self.assertIn("guard capturePresentationAllowed", start)
+        self.assertIn("request == pendingMirrorStart", start)
+        self.assertLess(start.index("pendingMirrorStart = nil"), start.index("camera.start()"))
 
     def test_real_release_scan_refuses_each_developer_flag_but_allows_debug(self):
         verifier = (ROOT / "scripts" / "verify-distribution.sh").read_text()

@@ -13,6 +13,7 @@ final class CompanionNowPlaying: NowPlayingSource {
     private let companion: LiveAudioExtensionClient
     private let fallback: NowPlayingSource
     private var feed = Feed.none
+    private var started = false
     private var fallbackGeneration: UInt64 = 0
     private var companionInfo: NowPlayingInfo?
     private var update: (@MainActor (NowPlayingInfo?, Data?) -> Void)?
@@ -27,9 +28,13 @@ final class CompanionNowPlaying: NowPlayingSource {
 
     func start(_ update: @escaping @MainActor (NowPlayingInfo?, Data?) -> Void) {
         self.update = update
-        guard feed == .none else { return }
+        guard !started else { return }
+        started = true
         companion.onConnectionChange = { [weak self] connected in self?.connectionChanged(connected) }
-        if companion.isConnected { feed = .companion } else { startFallback() }
+        companion.onPresentationAllowedChange = { [weak self] allowed in self?.presentationChanged(allowed) }
+        if companion.presentationAllowed {
+            if companion.isConnected { feed = .companion } else { startFallback() }
+        }
         // Always ask the companion: that is what makes it wanted while it is on.
         companion.start { [weak self] info, artwork in
             guard let self, self.feed == .companion else { return }
@@ -39,11 +44,13 @@ final class CompanionNowPlaying: NowPlayingSource {
     }
 
     func stop() {
+        started = false
         feed = .none
         fallbackGeneration &+= 1
         companionInfo = nil
         update = nil
         companion.onConnectionChange = nil
+        companion.onPresentationAllowedChange = nil
         companion.stop()
         fallback.stop()
     }
@@ -68,8 +75,22 @@ final class CompanionNowPlaying: NowPlayingSource {
         }
     }
 
+    private func presentationChanged(_ allowed: Bool) {
+        guard started else { return }
+        if !allowed {
+            let wasFallback = feed == .fallback
+            feed = .none
+            fallbackGeneration &+= 1
+            companionInfo = nil
+            if wasFallback { fallback.stop() }
+            update?(nil, nil)
+        } else if feed == .none {
+            if companion.isConnected { feed = .companion } else { startFallback() }
+        }
+    }
+
     private func connectionChanged(_ connected: Bool) {
-        guard feed != .none else { return }
+        guard started, companion.presentationAllowed, feed != .none else { return }
         if connected {
             guard feed != .companion else { return }
             // The companion sends what is playing as soon as it hears the subscription.

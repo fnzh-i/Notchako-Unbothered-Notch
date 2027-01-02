@@ -14,17 +14,13 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
     /// Band edges in Hz.
     static let bandEdges: [Float] = [40, 160, 600, 2500, 9000]
 
-    private struct Shared {
-        var levels = [Float](repeating: 0, count: AudioLevelTap.bandCount)
-        var lastSignal = Date.distantPast
-    }
-    private let shared = OSAllocatedUnfairLock(initialState: Shared())
+    private let gate = AudioCaptureGate()
     private let queue = DispatchQueue(label: "notchako.audiotap", qos: .userInteractive)
 
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var aggregateID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
-    private var running = false
+    private var runningGeneration: UInt64?
     private var sampleRate: Float = 48_000
 
     // FFT working memory (allocated once).
@@ -47,18 +43,24 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
 
     /// Latest levels (0…1) and whether real audio arrived recently.
     func snapshot() -> (levels: [Float], live: Bool) {
-        shared.withLock { ($0.levels, Date().timeIntervalSince($0.lastSignal) < 1.0) }
+        gate.snapshot()
     }
 
     func setActive(_ active: Bool) {
+        // Revoke and zero synchronously, before the hardware queue processes
+        // the request. A previously queued start or callback cannot rearm.
+        let generation = gate.request(active)
         queue.async { [self] in
-            if active && !running { start() } else if !active && running { stop() }
+            if let runningGeneration, runningGeneration != generation { stop() }
+            guard gate.isCurrent(generation), runningGeneration == nil else { return }
+            start(generation: generation)
         }
     }
 
     // MARK: Core Audio
 
-    private func start() {
+    private func start(generation: UInt64) {
+        guard gate.isCurrent(generation) else { return }
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
         description.uuid = UUID()
         description.isPrivate = true
@@ -66,6 +68,7 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
         var tap = AudioObjectID(kAudioObjectUnknown)
         guard AudioHardwareCreateProcessTap(description, &tap) == noErr else { return }
         tapID = tap
+        guard gate.isCurrent(generation) else { stop(); return }
 
         var format = AudioStreamBasicDescription()
         var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
@@ -91,21 +94,25 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
             aggregate[kAudioAggregateDeviceMainSubDeviceKey] = output
             aggregate[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: output]]
         }
+        guard gate.isCurrent(generation) else { stop(); return }
         var device = AudioObjectID(kAudioObjectUnknown)
         guard AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &device) == noErr else {
-            AudioHardwareDestroyProcessTap(tapID)
-            return
-        }
-        aggregateID = device
-
-        let status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { [weak self] _, input, _, _, _ in
-            self?.process(input)
-        }
-        guard status == noErr, AudioDeviceStart(aggregateID, procID) == noErr else {
             stop()
             return
         }
-        running = true
+        aggregateID = device
+        guard gate.isCurrent(generation) else { stop(); return }
+
+        let status = AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { [weak self] _, input, _, _, _ in
+            self?.process(input, generation: generation)
+        }
+        guard status == noErr, gate.isCurrent(generation),
+              AudioDeviceStart(aggregateID, procID) == noErr else {
+            stop()
+            return
+        }
+        guard gate.isCurrent(generation) else { stop(); return }
+        runningGeneration = generation
     }
 
     private func stop() {
@@ -118,9 +125,15 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
         if tapID != kAudioObjectUnknown { AudioHardwareDestroyProcessTap(tapID) }
         aggregateID = AudioObjectID(kAudioObjectUnknown)
         tapID = AudioObjectID(kAudioObjectUnknown)
-        running = false
+        runningGeneration = nil
         ringCount = 0
-        shared.withLock { $0.levels = [Float](repeating: 0, count: Self.bandCount) }
+        ring = [Float](repeating: 0, count: n)
+        windowed = [Float](repeating: 0, count: n)
+        real = [Float](repeating: 0, count: n / 2)
+        imag = [Float](repeating: 0, count: n / 2)
+        magnitudes = [Float](repeating: 0, count: n / 2)
+        peaks = [Float](repeating: 1e-4, count: Self.bandCount)
+        smoothed = [Float](repeating: 0, count: Self.bandCount)
     }
 
     private static func defaultOutputUID() -> String? {
@@ -140,7 +153,8 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
 
     // MARK: Analysis
 
-    private func process(_ list: UnsafePointer<AudioBufferList>) {
+    private func process(_ list: UnsafePointer<AudioBufferList>, generation: UInt64) {
+        guard gate.isCurrent(generation) else { return }
         let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
         guard let buffer = buffers.first, let data = buffer.mData else { return }
         let channels = max(Int(buffer.mNumberChannels), 1)
@@ -150,7 +164,7 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
             ring[ringCount] = samples[frame * channels]
             ringCount += 1
             if ringCount == n {
-                analyse()
+                analyse(generation: generation)
                 // Keep the second half (50% overlap).
                 ring.withUnsafeMutableBufferPointer { r in
                     for i in 0..<(n - hop) { r[i] = r[i + hop] }
@@ -160,7 +174,8 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
         }
     }
 
-    private func analyse() {
+    private func analyse(generation: UInt64) {
+        guard gate.isCurrent(generation) else { return }
         vDSP_vmul(ring, 1, window, 1, &windowed, 1, vDSP_Length(n))
         real.withUnsafeMutableBufferPointer { rp in
             imag.withUnsafeMutableBufferPointer { ip in
@@ -178,10 +193,7 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
         let levels = Self.bandLevels(magnitudes: magnitudes, sampleRate: sampleRate, fftSize: n,
                                      peaks: &peaks, smoothed: &smoothed)
         let loud = magnitudes.reduce(0, +) > 1e-6
-        shared.withLock {
-            $0.levels = levels
-            if loud { $0.lastSignal = Date() }
-        }
+        gate.publish(levels, loud: loud, generation: generation)
     }
 
     /// Turns FFT magnitudes into 0…1 band levels. Each band is compared to its
@@ -206,5 +218,48 @@ final class AudioLevelTap: AudioLevelSource, @unchecked Sendable {
             out[band] = min(max(smoothed[band], 0), 1)
         }
         return out
+    }
+}
+
+/// Pure, hardware-independent privacy gate: a stop is observable immediately
+/// and invalidates all previous asynchronous starts and frame publications.
+final class AudioCaptureGate: @unchecked Sendable {
+    private struct State {
+        var wanted = false
+        var generation: UInt64 = 0
+        var levels = [Float](repeating: 0, count: AudioBands.count)
+        var lastSignal = Date.distantPast
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    @discardableResult
+    func request(_ wanted: Bool) -> UInt64 {
+        state.withLock {
+            if $0.wanted != wanted {
+                $0.generation &+= 1
+                $0.wanted = wanted
+            }
+            if !wanted {
+                $0.levels = [Float](repeating: 0, count: AudioBands.count)
+                $0.lastSignal = .distantPast
+            }
+            return $0.generation
+        }
+    }
+
+    func isCurrent(_ generation: UInt64) -> Bool {
+        state.withLock { $0.wanted && $0.generation == generation }
+    }
+
+    func publish(_ levels: [Float], loud: Bool, generation: UInt64, now: Date = .now) {
+        state.withLock {
+            guard $0.wanted, $0.generation == generation else { return }
+            $0.levels = levels
+            if loud { $0.lastSignal = now }
+        }
+    }
+
+    func snapshot(now: Date = .now) -> (levels: [Float], live: Bool) {
+        state.withLock { ($0.levels, $0.wanted && now.timeIntervalSince($0.lastSignal) < 1.0) }
     }
 }

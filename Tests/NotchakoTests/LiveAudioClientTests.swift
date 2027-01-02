@@ -103,6 +103,39 @@ private final class FakeSource: NowPlayingSource {
         #expect(backend.needed[audio] == false)
     }
 
+    @Test func revokeZerosFrameAndDiscardsLateEventsAndWishes() async {
+        let (host, backend, _) = connected()
+        let client = host.liveAudio
+        client.setCaptureWanted(true)
+        beginBars(backend)
+        backend.emit(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true), from: audio)
+        #expect(client.snapshot().live)
+        // Queue a request from a detached caller while MainActor is occupied.
+        let wasQueued = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            client.setActive(true)
+            wasQueued.signal()
+        }
+        #expect(wasQueued.wait(timeout: .now() + 1) == .success)
+        client.setCapturePresentationAllowed(false)
+        #expect(!client.captureWanted)
+        #expect(client.snapshot().levels == [0, 0, 0, 0])
+        #expect(!client.snapshot().live)
+        backend.clearSent()
+        client.setCaptureWanted(true)
+        client.companionResumed()
+        backend.emit(AudioLevelsEvent(levels: [1, 1, 1, 1], signal: true), from: audio)
+        await Task.yield()
+        #expect(!client.captureWanted && !client.snapshot().live)
+        #expect(backend.sent(AudioCaptureCommand.self, to: audio).allSatisfy { !$0.enabled })
+        client.setCapturePresentationAllowed(true)
+        #expect(!client.captureWanted)
+        #expect(!client.snapshot().live)
+        client.setCaptureWanted(true)
+        #expect(client.captureWanted)
+        #expect(backend.sent(AudioCaptureCommand.self, to: audio).last?.enabled == true)
+    }
+
     #if DIRECT_DISTRIBUTION
     @Test func wishesAreRepeatedOnConnect() {
         let (host, backend, _) = makeTestHost()

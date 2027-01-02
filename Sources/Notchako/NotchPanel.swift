@@ -31,7 +31,7 @@ final class FirstClickHostingView<V: View>: NSHostingView<V> {
 @MainActor
 final class NotchPanelController {
     #if DIRECT_DISTRIBUTION
-    func hideForEditionHandoff() { model.displaySleeping = true; panel.orderOut(nil) }
+    func hideForEditionHandoff() { setCapturePresentation(allowed: false) }
     #endif
     /// The window never resizes. It's sized for the biggest state once, and
     /// only the SwiftUI shape inside animates. Resizing an NSWindow every
@@ -53,8 +53,9 @@ final class NotchPanelController {
         let host = FirstClickHostingView(rootView: NotchView(model: model))
         host.sizingOptions = []            // skip auto-layout size work
         panel.contentView = host
+        model.capturePresentationChanged = { [weak self] allowed in self?.setCapturePresentation(allowed: allowed) }
         reposition()
-        panel.orderFrontRegardless()
+        setCapturePresentation(allowed: model.captureAvailability.isAllowed)
         model.releaseKeyboard = { [weak self] in self?.releaseKeyboard() }
         model.chargingGeometryChanged = { [weak self] in self?.reconcileChargingHover() }
 
@@ -97,7 +98,12 @@ final class NotchPanelController {
     }
 
     private func reposition() {
-        let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens[0]
+        guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 })
+                ?? NSScreen.main ?? NSScreen.screens.first else {
+            model.setCaptureBlocked(true, for: .noDisplay)
+            setCapturePresentation(allowed: false)
+            return
+        }
         let f = screen.frame
         if screen.safeAreaInsets.top > 0 {
             let left = screen.auxiliaryTopLeftArea?.width ?? 0
@@ -112,6 +118,14 @@ final class NotchPanelController {
         let c = Self.canvas
         panel.setFrame(NSRect(x: f.midX - c.width / 2, y: f.maxY - c.height,
                               width: c.width, height: c.height), display: true)
+        model.setCaptureBlocked(false, for: .noDisplay)
+    }
+
+    private func setCapturePresentation(allowed: Bool) {
+        isHovering = false
+        panel.ignoresMouseEvents = true
+        if allowed { panel.orderFrontRegardless() }
+        else { panel.orderOut(nil) }
     }
 
     /// The area that counts as "on the notch" right now.
@@ -125,7 +139,7 @@ final class NotchPanelController {
     /// An automatic battery contraction may remove a wing under a stationary
     /// pointer. Release that old hit area without opening under a new pointer.
     private func reconcileChargingHover() {
-        guard isHovering, !hotRect().contains(NSEvent.mouseLocation) else { return }
+        guard model.captureAvailability.isAllowed, isHovering, !hotRect().contains(NSEvent.mouseLocation) else { return }
         isHovering = false
         panel.ignoresMouseEvents = true
         model.hoverEnded()
@@ -141,7 +155,7 @@ final class NotchPanelController {
         guard panel.isKeyWindow else { return }
         panel.makeFirstResponder(nil)
         panel.orderOut(nil)
-        panel.orderFrontRegardless()
+        if model.captureAvailability.isAllowed { panel.orderFrontRegardless() }
     }
 
     private func mouseUp() {
@@ -151,6 +165,7 @@ final class NotchPanelController {
     }
 
     private func mouseMoved(dragging: Bool = false) {
+        guard model.captureAvailability.isAllowed, panel.isVisible else { return }
         let p = NSEvent.mouseLocation
         // Cheap early exit: ignore anything far from the top of the screen.
         if !isHovering && p.y < topY - 60 && !model.isSticky { return }

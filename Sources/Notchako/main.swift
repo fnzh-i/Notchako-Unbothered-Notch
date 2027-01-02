@@ -22,8 +22,10 @@ MainActor.assumeIsolated {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var model = NotchModel(prefs: Preferences())
     private var liveSessionStarted = false
+    private var terminationPending = false
     private var controller: NotchPanelController?
     private let battery = BatteryMonitor()
+    private let captureLifecycle = CaptureLifecycleMonitor()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let logo = AppInfo.logo { NSApp.applicationIconImage = logo }
@@ -34,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
         liveSessionStarted = true
         model.prefs.applySounds()
+        captureLifecycle.start { [weak model] reason, blocked in model?.setCaptureBlocked(blocked, for: reason) }
         controller = NotchPanelController(model: model)
         #if EXTENSION_HOST
         // Looks for approved companions only; nothing is launched until one is
@@ -43,17 +46,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DIRECT_DISTRIBUTION
         DirectEditionLaunch.monitorOtherEdition { [weak self] in
             guard let self else { return }
+            // Fence and hide synchronously, before any main-actor reentrancy.
+            self.model.setCaptureBlocked(true, for: .handoff)
+            self.controller?.hideForEditionHandoff()
+            self.model.nowPlaying.stop()
             await self.model.camera.stopAndWait()
             // A companion serves one Notchako at a time: let the other edition have it.
-            self.model.audioLevels.setActive(false)
             await self.model.extensions.stopAndWait()
-            self.controller?.hideForEditionHandoff()
         }
         #endif
         battery.onChange = { [weak model] info, changedPlug in
             model?.updateBattery(info, plugChanged: changedPlug)
         }
-        battery.onDisplaySleep = { [weak model] sleeping in model?.displaySleeping = sleeping }
         battery.start()
         model.startMusic()
         #if DIRECT_UPDATER
@@ -64,20 +68,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [model] in model.launchHaptic() }
     }
 
-    #if EXTENSION_HOST
-    /// Companions hear goodbye before Notchako goes, with a short bounded wait.
+    /// Fence captures before waiting for the camera queue or companion
+    /// goodbyes. Repeated termination requests cannot reactivate anything.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard liveSessionStarted, model.extensions.isStarted else { return .terminateNow }
-        #if NOTCHWHO_EXTENSION
-        model.extensions.notchWho.cancel()
-        #endif
+        guard liveSessionStarted else { return .terminateNow }
+        guard !terminationPending else { return .terminateLater }
+        terminationPending = true
+        model.setCaptureBlocked(true, for: .terminating)
+        model.nowPlaying.stop()
         Task { @MainActor [model] in
+            await model.camera.stopAndWait()
+            #if EXTENSION_HOST
             await model.extensions.stopAndWait()
+            #endif
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
-    #endif
 
     func applicationWillTerminate(_ notification: Notification) {
         guard liveSessionStarted else {
@@ -86,9 +93,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             #endif
             return
         }
-        #if NOTCHWHO_EXTENSION
-        model.extensions.notchWho.cancel()
-        #endif
+        model.setCaptureBlocked(true, for: .terminating)
+        captureLifecycle.stop()
         battery.stop()
         model.camera.stop()
         model.nowPlaying.stop()
