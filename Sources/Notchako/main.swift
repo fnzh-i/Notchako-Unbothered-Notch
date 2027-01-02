@@ -20,7 +20,7 @@ MainActor.assumeIsolated {
 }
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private lazy var model = NotchModel(prefs: Preferences())
+    private lazy var model = NotchModel(prefs: Preferences(), layouts: LayoutStore.production())
     private var liveSessionStarted = false
     private var controller: NotchPanelController?
     private let battery = BatteryMonitor()

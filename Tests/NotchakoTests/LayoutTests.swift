@@ -21,7 +21,8 @@ import Testing
         let store = LayoutStore(store: d)
         store.add(.notes)
         let note = store.widgets.last!.id
-        store.update(note) { $0.noteText = "hello"; $0.size = .large }
+        store.setNoteText(profileID: store.activeID, widgetID: note, text: "hello")
+        store.update(note) { $0.size = .large }
         store.duplicateActive()
         store.rename(store.activeID, to: "  Work  ")
 

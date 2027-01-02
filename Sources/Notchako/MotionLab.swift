@@ -298,7 +298,7 @@ enum DevTools {
         }
         shot("widgets_default")
         board.layouts.select(board.layouts.profiles[1].id)
-        board.layouts.update(board.layouts.widgets[2].id) { $0.noteText = "Notako 2.0 launch\nPolish the streaks screen\nRecord the demo video #roadmap #launch #design" }
+        board.layouts.setNoteText(profileID: board.layouts.activeID, widgetID: board.layouts.widgets[2].id, text: "Notako 2.0 launch\nPolish the streaks screen\nRecord the demo video #roadmap #launch #design" }
         shot("widgets_focus")
         save(TakoMark().frame(width: 240).padding(20).background(.white), "tako_mark", to: dir)
         board.layouts.add(.shortcuts)

@@ -399,6 +399,12 @@ final class NotchModel {
         return homeContentWidth + w + Self.widgetSpacing <= Self.maxWidth
     }
 
+    func canRestoreNote(size: WidgetSize) -> Bool {
+        guard layouts.canAdd(.notes) else { return false }
+        var widget = WidgetConfig(kind: .notes); widget.size = size
+        return homeContentWidth + widget.width + Self.widgetSpacing <= Self.maxWidth
+    }
+
     /// Changes the layout with the liquid spring, so the notch flows to its new size.
     func editLayout(_ change: (LayoutStore) -> Void) {
         morph(openAnimation) { change(layouts) }
