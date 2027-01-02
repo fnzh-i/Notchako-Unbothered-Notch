@@ -1068,7 +1068,7 @@ final class NotchModel {
 
     /// Bar heights for right now: real audio when possible, else a gentle animation.
     func visualizerLevels(at date: Date) -> [Float] {
-        if prefs.visualizerMode == .live {
+        if !isSnapshot && prefs.visualizerMode == .live {
             let snap = audioLevels.snapshot()
             if snap.live { return snap.levels }
         }
@@ -1081,7 +1081,7 @@ final class NotchModel {
     /// Live levels are only asked for while bars are on screen and music plays.
     private func updateAudioTap() {
         let playing = prefs.showNowPlaying && (nowPlaying.info?.playing ?? false)
-        audioLevels.setActive(visibleBars > 0 && playing && prefs.visualizerMode == .live)
+        audioLevels.setActive(!isSnapshot && visibleBars > 0 && playing && prefs.visualizerMode == .live)
     }
 
     func showPeek(_ kind: PeekKind) {

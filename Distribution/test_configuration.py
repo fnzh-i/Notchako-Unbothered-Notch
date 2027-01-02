@@ -9,7 +9,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 # Keeps Swift Package Manager's scratch files out of the repository.
-SCRATCH = tempfile.mkdtemp(prefix="notchako-configuration-")
+SCRATCH_DIRECTORY = tempfile.TemporaryDirectory(prefix="notchako-configuration-")
+SCRATCH = SCRATCH_DIRECTORY.name
 
 # The four build variants: (NOTCHAKO_EDITION, NOTCHAKO_APPSTORE_COMPANIONS).
 LEGACY = ("legacy", None)
@@ -18,6 +19,8 @@ COMPANIONS = ("appstore", "1")
 DIRECT = ("direct", None)
 VARIANTS = [LEGACY, APPSTORE, COMPANIONS, DIRECT]
 EXTENSION_HOSTS = [COMPANIONS, DIRECT]
+SDK_URL = "https://github.com/fnzh-i/Notchako-Extensions.git"
+SDK_REVISION = "c4f044518268cef392fada0f763744e52a8ef535"
 
 KIT_ENVIRONMENT = ["NOTCHAKO_APPSTORE_COMPANIONS", "NOTCHAKO_EXTENSIONKIT_PATH",
                    "NOTCHAKO_EXTENSIONKIT_URL", "NOTCHAKO_EXTENSIONKIT_REVISION", "NOTCHAKO_DIRECT_UPDATER_INFO_PLIST"]
@@ -122,8 +125,9 @@ class DistributionConfigurationTests(unittest.TestCase):
             with self.subTest(variant=variant):
                 description = package(variant)
                 (dependency,) = description["dependencies"]
-                (local,) = dependency["fileSystem"]
-                self.assertTrue(local["path"].endswith("Notchako-Extensions/Packages/NotchakoExtensionKit"))
+                (remote,) = dependency["sourceControl"]
+                self.assertEqual(remote["location"], {"remote": [{"urlString": SDK_URL}]})
+                self.assertEqual(remote["requirement"], {"revision": [SDK_REVISION]})
                 targets = {t["name"]: t for t in description["targets"]}
                 # Exactly these, and nothing else from the kit.
                 self.assertEqual(products(targets["Notchako"]), kit_products)
@@ -150,7 +154,7 @@ class DistributionConfigurationTests(unittest.TestCase):
 
     def test_kit_can_be_pinned_to_one_commit(self):
         revision = "0123456789abcdef0123456789abcdef01234567"
-        description = package(DIRECT, NOTCHAKO_EXTENSIONKIT_URL="https://example.invalid/owner/Notchako-Extensions.git",
+        description = package(DIRECT, NOTCHAKO_EXTENSIONKIT_URL=SDK_URL,
                               NOTCHAKO_EXTENSIONKIT_REVISION=revision)
         (dependency,) = description["dependencies"]
         (remote,) = dependency["sourceControl"]
@@ -158,9 +162,36 @@ class DistributionConfigurationTests(unittest.TestCase):
         targets = {t["name"]: t for t in description["targets"]}
         packages = {d["product"][1] for d in targets["Notchako"]["dependencies"] if "product" in d}
         self.assertEqual(packages, {"Notchako-Extensions"})
-        # Half a pin is refused rather than silently falling back to the local path.
-        self.assertNotEqual(dump(DIRECT, NOTCHAKO_EXTENSIONKIT_URL="https://example.invalid/x.git").returncode, 0)
-        self.assertNotEqual(dump(DIRECT, NOTCHAKO_EXTENSIONKIT_REVISION=revision).returncode, 0)
+        # Half a pin, arbitrary provider, and moving/short revision are refused.
+        for variant in EXTENSION_HOSTS:
+            self.assertNotEqual(dump(variant, NOTCHAKO_EXTENSIONKIT_URL=SDK_URL).returncode, 0)
+            self.assertNotEqual(dump(variant, NOTCHAKO_EXTENSIONKIT_REVISION=revision).returncode, 0)
+            self.assertNotEqual(dump(variant, NOTCHAKO_EXTENSIONKIT_URL="https://example.invalid/x.git",
+                                     NOTCHAKO_EXTENSIONKIT_REVISION=revision).returncode, 0)
+            for moving in ["main", "v1.0.0", "c4f0445", "g" * 40]:
+                self.assertNotEqual(dump(variant, NOTCHAKO_EXTENSIONKIT_URL=SDK_URL,
+                                         NOTCHAKO_EXTENSIONKIT_REVISION=moving).returncode, 0)
+
+    def test_explicit_local_override_never_falls_back_silently(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            local = Path(temporary) / "NotchakoExtensionKit"
+            local.mkdir()
+            for variant in EXTENSION_HOSTS:
+                self.assertNotEqual(dump(variant, NOTCHAKO_EXTENSIONKIT_PATH=str(local)).returncode, 0)
+            (local / "Package.swift").write_text("// explicit manifest fixture\n")
+            for variant in EXTENSION_HOSTS:
+                description = package(variant, NOTCHAKO_EXTENSIONKIT_PATH=str(local))
+                (dependency,) = description["dependencies"]
+                (filesystem,) = dependency["fileSystem"]
+                self.assertEqual(Path(filesystem["path"]).resolve(), local.resolve())
+                relative = os.path.relpath(local, ROOT)
+                (relative_dependency,) = package(variant, NOTCHAKO_EXTENSIONKIT_PATH=relative)["dependencies"]
+                (relative_filesystem,) = relative_dependency["fileSystem"]
+                self.assertEqual(Path(relative_filesystem["path"]).resolve(), local.resolve())
+                self.assertNotEqual(dump(variant, NOTCHAKO_EXTENSIONKIT_PATH=str(local),
+                                         NOTCHAKO_EXTENSIONKIT_URL=SDK_URL,
+                                         NOTCHAKO_EXTENSIONKIT_REVISION=SDK_REVISION).returncode, 0)
+
 
     def test_companions_switch_requires_the_app_store_edition(self):
         for edition in [("legacy", "1"), ("direct", "1")]:

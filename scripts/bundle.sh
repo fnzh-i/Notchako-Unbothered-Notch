@@ -16,6 +16,7 @@ cp Support/Info.plist "$APP/Contents/Info.plist"
 cp Support/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl "$APP/Contents/Resources/"
 cp -R build/MediaRemoteAdapter.framework "$APP/Contents/Frameworks/"
+python3 Distribution/notices.py copy legacy disabled "$APP/Contents/Resources"
 
 # iCloud-synced folders add hidden file tags that break code signing.
 xattr -cr "$APP"

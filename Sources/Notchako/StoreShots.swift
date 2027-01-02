@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SwiftUI
 
@@ -7,6 +8,7 @@ import SwiftUI
 @MainActor
 enum StoreShots {
     static func render(to dir: URL) {
+        defer { DevTools.clearFixtures() }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let song = NowPlayingInfo(
             title: "Midnight Drive", artist: "The Notchakos", album: "Demo", bundleID: "com.apple.Music",
@@ -23,10 +25,7 @@ enum StoreShots {
         ])
 
         func model(_ suite: String, shelf: ShelfStore? = nil) -> NotchModel {
-            let store = UserDefaults(suiteName: suite)!
-            store.removePersistentDomain(forName: suite)
-            let m = shelf.map { NotchModel(prefs: Preferences(store: store), shelf: $0, layouts: DevTools.freshLayouts()) }
-                ?? NotchModel(prefs: Preferences(store: store), layouts: DevTools.freshLayouts())
+            let m = DevTools.fixtureModel(suite, shelf: shelf)
             m.isSnapshot = true
             m.notchSize = CGSize(width: 200, height: 34)
             m.state = .expanded
@@ -62,11 +61,7 @@ enum StoreShots {
         withTransaction(still) { board.setEditing(false) }
 
         // 4. Shelf
-        let shelfDir = FileManager.default.temporaryDirectory.appendingPathComponent("notchako-storeshots-shelf")
-        try? FileManager.default.createDirectory(at: shelfDir, withIntermediateDirectories: true)
-        let shelfStore = UserDefaults(suiteName: "notchako.storeshots.shelf")!
-        shelfStore.removePersistentDomain(forName: "notchako.storeshots.shelf")
-        let shelf = model("notchako.storeshots.shelfprefs", shelf: ShelfStore(store: shelfStore, folder: shelfDir))
+        let shelf = model("storeshots.shelf")
         shelf.shelf.clear()
         shelf.page = .shelf
         if let tiff = DevTools.demoArtwork().tiffRepresentation,
@@ -87,7 +82,6 @@ enum StoreShots {
              line1: "Files, images, links and text", line2: "AirDrop in one drop",
              wallpaper: [.blue, .cyan, .teal], "04-shelf", to: dir)
         shelf.shelf.clear()
-        try? FileManager.default.removeItem(at: shelfDir)
 
         // 5. Settings
         let settings = model("notchako.storeshots.settings")
@@ -96,9 +90,6 @@ enum StoreShots {
              line1: "Shape, motion, sounds and more", line2: "Private. No account.",
              wallpaper: [.green, .teal, .blue], "05-settings", to: dir)
 
-        for suite in ["widgets", "shelf", "shelfprefs", "settings"] {
-            UserDefaults.standard.removePersistentDomain(forName: "notchako.storeshots.\(suite)")
-        }
     }
 
     private static let lime = Color(red: 0.62, green: 0.93, blue: 0.29)
@@ -308,3 +299,4 @@ enum StoreShots {
         }
     }
 }
+#endif

@@ -4,7 +4,14 @@ import AppKit
 MainActor.assumeIsolated {
     let app = NSApplication.shared
     #if DIRECT_DISTRIBUTION
+    #if DEBUG
+    // Recognized developer commands are entirely isolated fixtures, not
+    // competing production panels (including malformed requests that exit).
+    let developerRequest = DevTools.request(in: Array(CommandLine.arguments.dropFirst())) != nil
+    if !developerRequest { guard DirectEditionLaunch.canLaunch() else { exit(0) } }
+    #else
     guard DirectEditionLaunch.canLaunch() else { exit(0) }
+    #endif
     #endif
     let delegate = AppDelegate()
     app.delegate = delegate
@@ -13,14 +20,20 @@ MainActor.assumeIsolated {
 }
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let model = NotchModel(prefs: Preferences())
+    private lazy var model = NotchModel(prefs: Preferences())
+    private var liveSessionStarted = false
     private var controller: NotchPanelController?
     private let battery = BatteryMonitor()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let logo = AppInfo.logo { NSApp.applicationIconImage = logo }
-        model.prefs.applySounds()
+        #if DEBUG
+        // Dev fixtures must never construct the live model/shelf or start
+        // production capture, extension discovery, preferences or updater.
         if DevTools.runIfRequested() { return }
+        #endif
+        liveSessionStarted = true
+        model.prefs.applySounds()
         controller = NotchPanelController(model: model)
         #if EXTENSION_HOST
         // Looks for approved companions only; nothing is launched until one is
@@ -54,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #if EXTENSION_HOST
     /// Companions hear goodbye before Notchako goes, with a short bounded wait.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.extensions.isStarted else { return .terminateNow }
+        guard liveSessionStarted, model.extensions.isStarted else { return .terminateNow }
         #if NOTCHWHO_EXTENSION
         model.extensions.notchWho.cancel()
         #endif
@@ -67,6 +80,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     #endif
 
     func applicationWillTerminate(_ notification: Notification) {
+        guard liveSessionStarted else {
+            #if DEBUG
+            DevTools.clearFixtures()
+            #endif
+            return
+        }
         #if NOTCHWHO_EXTENSION
         model.extensions.notchWho.cancel()
         #endif

@@ -190,12 +190,15 @@ pkill Notchako
 
 ## Developer tools
 
-```bash
-# Interactive demo of every animation, with replay buttons
-.build/release/Notchako --motion-lab
+Developer labs and screenshot generation are compiled only in Debug builds; release applications do not contain these commands. Fixtures use separate demo data and do not open the live shelf, extensions or capture sessions.
 
-# Render frozen animation frames as PNG files
-.build/release/Notchako --snapshot ./frames
+```bash
+swift build -c debug
+# Interactive demo of every animation, with replay buttons
+.build/debug/Notchako --motion-lab
+
+# Render frozen animation frames as PNG files using isolated demo data
+.build/debug/Notchako --snapshot ./frames
 ```
 
 ## Tests

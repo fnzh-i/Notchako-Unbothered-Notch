@@ -44,14 +44,25 @@ if [[ "$IDENTITY" != "-" ]]; then
     echo "APPSTORE_COMPANIONS_SIGN_IDENTITY belongs to a different team than TEAM_ID." >&2; exit 2
   fi
 fi
-# This variant is an extension host: it compiles the shared SDK from the sibling
-# Notchako-Extensions checkout unless a pinned commit is chosen instead.
-if [[ -z "${NOTCHAKO_EXTENSIONKIT_URL:-}" ]]; then
-  KIT="${NOTCHAKO_EXTENSIONKIT_PATH:-../Notchako-Extensions/Packages/NotchakoExtensionKit}"
-  if [[ ! -f "$KIT/Package.swift" ]]; then
-    echo "NotchakoExtensionKit not found at $KIT. Check out Notchako-Extensions next to this repository, or set NOTCHAKO_EXTENSIONKIT_PATH." >&2
-    exit 1
-  fi
+# Extension hosts use Package.swift's reviewed official SDK revision by default.
+# Overrides are explicit and mutually exclusive; signing must use the reviewed
+# revision (including its reviewed license), never an arbitrary working copy.
+SDK_URL="${NOTCHAKO_EXTENSIONKIT_URL:-}"
+SDK_REV="${NOTCHAKO_EXTENSIONKIT_REVISION:-}"
+KIT="${NOTCHAKO_EXTENSIONKIT_PATH:-}"
+if [[ ( -n "$SDK_URL" && -z "$SDK_REV" ) || ( -z "$SDK_URL" && -n "$SDK_REV" ) ||
+      ( -n "$KIT" && -n "$SDK_URL" ) ]]; then
+  echo "Choose an explicit SDK path or both SDK URL and full revision, not a mixture." >&2; exit 2
+fi
+if [[ -n "$SDK_URL" && ( "$SDK_URL" != "https://github.com/fnzh-i/Notchako-Extensions.git" ||
+                           ! "$SDK_REV" =~ ^[a-fA-F0-9]{40}$ ) ]]; then
+  echo "Remote SDK override requires the canonical repository and full commit revision." >&2; exit 2
+fi
+if [[ -n "$TEAM" && ( -n "$KIT" || ( -n "$SDK_REV" && "$SDK_REV" != "c4f044518268cef392fada0f763744e52a8ef535" ) ) ]]; then
+  echo "Signed builds require the reviewed SDK revision; development overrides are ad-hoc only." >&2; exit 2
+fi
+if [[ -n "$KIT" && ! -f "$KIT/Package.swift" ]]; then
+  echo "NotchakoExtensionKit not found at explicit SDK path $KIT." >&2; exit 1
 fi
 
 BUILD_ROOT="${NOTCHAKO_BUILD_ROOT:-$PWD/build}"
@@ -93,6 +104,7 @@ strip -x "$APP/Contents/MacOS/Notchako"
 cp "$INFO" "$APP/Contents/Info.plist"
 cp Support/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp "$PRIVACY" "$APP/Contents/Resources/PrivacyInfo.xcprivacy"
+python3 Distribution/notices.py copy appstore-companions disabled "$APP/Contents/Resources" --sdk-source "${KIT:-$SCRATCH/checkouts/Notchako-Extensions}"
 printf "APPL????" > "$APP/Contents/PkgInfo"
 xattr -cr "$APP"
 

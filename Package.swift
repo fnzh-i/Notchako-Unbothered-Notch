@@ -65,29 +65,41 @@ let popHover = support.appendingPathComponent("Sounds/pop-hover.wav").path
 let popPress = support.appendingPathComponent("Sounds/pop-press.wav").path
 let tako = support.appendingPathComponent("Notako/tako-peeking.svg").path
 
-// Only extension hosts depend on the shared SDK. Local builds use the sibling
-// checkout of Notchako-Extensions (or NOTCHAKO_EXTENSIONKIT_PATH). A release
-// build pins one exact commit instead by setting both NOTCHAKO_EXTENSIONKIT_URL
-// and NOTCHAKO_EXTENSIONKIT_REVISION.
+// Only extension hosts depend on the shared SDK. Default to the exact
+// compatible revision used for the verified Direct 1.2.2 release, not the
+// changing sibling checkout. Explicit local paths are development-only;
+// compatible source and the edition's tests remain required for any override.
+let kitDefaultURL = "https://github.com/fnzh-i/Notchako-Extensions.git"
+let kitDefaultRevision = "c4f044518268cef392fada0f763744e52a8ef535"
 var kitDependencies: [Package.Dependency] = []
 var kitProducts: [Target.Dependency] = []
 if extensionHost {
     func given(_ name: String) -> String? { environment[name].flatMap { $0.isEmpty ? nil : $0 } }
     let url = given("NOTCHAKO_EXTENSIONKIT_URL")
     let revision = given("NOTCHAKO_EXTENSIONKIT_REVISION")
+    let localPath = given("NOTCHAKO_EXTENSIONKIT_PATH")
     precondition((url == nil) == (revision == nil),
                  "Set NOTCHAKO_EXTENSIONKIT_URL and NOTCHAKO_EXTENSIONKIT_REVISION together, or neither")
-    // Swift Package Manager names a package after the last part of where it comes from.
+    precondition(localPath == nil || url == nil,
+                 "Choose NOTCHAKO_EXTENSIONKIT_PATH or the remote URL and revision, not both")
     let kitPackage: String
-    if let url, let revision {
-        var name = url.split(whereSeparator: { $0 == "/" || $0 == ":" }).last.map(String.init) ?? url
-        if name.hasSuffix(".git") { name.removeLast(4) }
-        kitPackage = name
-        kitDependencies = [.package(url: url, revision: revision)]
+    if let path = localPath {
+        let root = support.deletingLastPathComponent()
+        let packageURL = URL(fileURLWithPath: path, relativeTo: root).standardizedFileURL
+        precondition(FileManager.default.fileExists(atPath: packageURL.appendingPathComponent("Package.swift").path),
+                     "Explicit NOTCHAKO_EXTENSIONKIT_PATH must contain a compatible Package.swift")
+        kitPackage = packageURL.lastPathComponent
+        kitDependencies = [.package(path: packageURL.path)]
     } else {
-        let path = given("NOTCHAKO_EXTENSIONKIT_PATH") ?? "../Notchako-Extensions/Packages/NotchakoExtensionKit"
-        kitPackage = URL(fileURLWithPath: path).lastPathComponent
-        kitDependencies = [.package(path: path)]
+        let selectedURL = url ?? kitDefaultURL
+        let selectedRevision = revision ?? kitDefaultRevision
+        precondition(selectedURL == kitDefaultURL,
+                     "Remote NotchakoExtensionKit must use the canonical GitHub repository")
+        precondition(selectedRevision.utf8.count == 40 && selectedRevision.utf8.allSatisfy {
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        }, "NOTCHAKO_EXTENSIONKIT_REVISION must be a full 40-character commit SHA")
+        kitPackage = "Notchako-Extensions"
+        kitDependencies = [.package(url: selectedURL, revision: selectedRevision.lowercased())]
     }
     // The runtime finds, checks and talks to companions. NotchWho's contract
     // is linked only where NotchWho is approved (Direct).

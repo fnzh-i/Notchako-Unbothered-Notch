@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 import SwiftUI
 
@@ -6,8 +7,7 @@ import SwiftUI
 enum ChargingLab {
     private static var window: NSWindow?
     static func open() {
-        let store = UserDefaults(suiteName: "notchako.charging.lab")!
-        store.removePersistentDomain(forName: "notchako.charging.lab")
+        let store = DevTools.fixtureDefaults("charging-lab")
         let prefs = Preferences(store: store)
         prefs.expandedCharging = true
         prefs.playfulChargingMessages = true
@@ -38,3 +38,4 @@ private struct ChargingLabView: View {
         .preferredColorScheme(.dark)
     }
 }
+#endif
