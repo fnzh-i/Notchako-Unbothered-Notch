@@ -34,6 +34,7 @@ INFO="$APP/Contents/Info.plist"
 [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$INFO")" == Notchako ]] || fail "Wrong CFBundleExecutable"
 
 UPDATER="$(python3 Distribution/sparkle_policy.py state "$INFO" "$EDITION")" || fail "Unsafe updater metadata"
+python3 Distribution/notices.py verify "$EDITION" "$UPDATER" "$APP/Contents/Resources" || fail "Distribution notice policy failed"
 SPARKLE="$APP/Contents/Frameworks/Sparkle.framework"
 if [[ "$UPDATER" == enabled ]]; then
   [[ "$MODE" == release && -n "$EXPECTED_TEAM" ]] || fail "Updater requires explicit verified Developer ID release team"
@@ -142,6 +143,10 @@ while IFS= read -r -d '' FILE; do
   fi
 done < "$TMP/filepaths"
 (( found )) || fail "Main executable is not Mach-O"
+# The production host must not expose developer-only command line tools.
+if [[ "$MODE" == release ]] && grep -Eq -- '--(charging-lab|motion-lab|snapshot|store-screenshots)' "$TMP/strings.txt"; then
+  fail "Developer-only command present in release executable"
+fi
 if [[ "$UPDATER" == enabled ]]; then
   [[ "$NESTED" == 3 ]] || fail "Missing approved Sparkle executable"
   for ARCH in $ARCHS; do

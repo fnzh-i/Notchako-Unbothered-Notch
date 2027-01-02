@@ -67,6 +67,7 @@ cp "$BIN" "$APP/Contents/MacOS/Notchako"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 cp Support/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp Support/AppStore/PrivacyInfo.xcprivacy "$APP/Contents/Resources/PrivacyInfo.xcprivacy"
+python3 Distribution/notices.py copy appstore disabled "$APP/Contents/Resources"
 printf "APPL????" > "$APP/Contents/PkgInfo"
 xattr -cr "$APP"
 
